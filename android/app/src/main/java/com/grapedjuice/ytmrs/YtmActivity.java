@@ -75,6 +75,17 @@ public class YtmActivity extends NativeActivity {
                     }
 
                     @Override
+                    public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+                        if (prevText.isEmpty() && beforeLength > 0) {
+                            for (int i = 0; i < beforeLength; i++) {
+                                safeKey(KEY_BACKSPACE);
+                            }
+                            return true;
+                        }
+                        return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+                    }
+
+                    @Override
                     public boolean sendKeyEvent(KeyEvent event) {
                         if (event.getAction() == KeyEvent.ACTION_DOWN
                                 && event.getKeyCode() == KeyEvent.KEYCODE_DEL
@@ -127,7 +138,7 @@ public class YtmActivity extends NativeActivity {
                     || actionId == EditorInfo.IME_ACTION_SEND
                     || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
                 safeKey(KEY_ENTER);
-                setSoftInput(this, false);
+                setSoftInput(this, false, false);
                 return true;
             }
             return false;
@@ -140,7 +151,7 @@ public class YtmActivity extends NativeActivity {
                     return true;
                 } else if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
                     safeKey(KEY_ENTER);
-                    setSoftInput(this, false);
+                    setSoftInput(this, false, false);
                     return true;
                 } else if (keyCode == KeyEvent.KEYCODE_TAB) {
                     safeKey(KEY_TAB);
@@ -210,7 +221,7 @@ public class YtmActivity extends NativeActivity {
         }
     }
 
-    public static void setSoftInput(Activity activity, boolean show) {
+    public static void setSoftInput(Activity activity, boolean show, boolean clearBuffer) {
         if (!(activity instanceof YtmActivity)) {
             return;
         }
@@ -224,10 +235,12 @@ public class YtmActivity extends NativeActivity {
                 return;
             }
             if (show) {
-                ytm.suppressWatcher = true;
-                ytm.bridgeView.setText("");
-                ytm.prevText = "";
-                ytm.suppressWatcher = false;
+                if (clearBuffer) {
+                    ytm.suppressWatcher = true;
+                    ytm.bridgeView.setText("");
+                    ytm.prevText = "";
+                    ytm.suppressWatcher = false;
+                }
                 ytm.bridgeView.requestFocus();
                 imm.restartInput(ytm.bridgeView);
                 if (!imm.showSoftInput(ytm.bridgeView, InputMethodManager.SHOW_IMPLICIT)) {

@@ -267,13 +267,13 @@ pub fn sync_soft_input(ctx: &egui::Context) {
     let tapped = POINTER_UP.swap(false, Ordering::Relaxed);
 
     if (wants && !prev) || (wants && tapped) {
-        call_set_soft_input(true);
+        call_set_soft_input(true, !prev);
     } else if !wants && prev {
-        call_set_soft_input(false);
+        call_set_soft_input(false, false);
     }
 }
 
-fn call_set_soft_input(show: bool) {
+fn call_set_soft_input(show: bool, clear_buffer: bool) {
     let Some(jni) = JNI_STATE.get() else {
         return;
     };
@@ -287,8 +287,12 @@ fn call_set_soft_input(show: bool) {
     if let Err(e) = env.call_static_method(
         &cls,
         "setSoftInput",
-        "(Landroid/app/Activity;Z)V",
-        &[JValue::Object(jni.context.as_obj()), JValue::Bool(u8::from(show))],
+        "(Landroid/app/Activity;ZZ)V",
+        &[
+            JValue::Object(jni.context.as_obj()),
+            JValue::Bool(u8::from(show)),
+            JValue::Bool(u8::from(clear_buffer)),
+        ],
     ) {
         log::warn!("android_media: setSoftInput failed: {e}");
     }
