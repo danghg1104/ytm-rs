@@ -17,6 +17,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 
@@ -52,6 +54,37 @@ public class YtmActivity extends NativeActivity {
             @Override
             public boolean onTouchEvent(MotionEvent event) {
                 return false;
+            }
+
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+                InputConnection base = super.onCreateInputConnection(outAttrs);
+                if (base == null) {
+                    return null;
+                }
+                return new InputConnectionWrapper(base, true) {
+                    @Override
+                    public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                        if (prevText.isEmpty() && beforeLength > 0) {
+                            for (int i = 0; i < beforeLength; i++) {
+                                safeKey(KEY_BACKSPACE);
+                            }
+                            return true;
+                        }
+                        return super.deleteSurroundingText(beforeLength, afterLength);
+                    }
+
+                    @Override
+                    public boolean sendKeyEvent(KeyEvent event) {
+                        if (event.getAction() == KeyEvent.ACTION_DOWN
+                                && event.getKeyCode() == KeyEvent.KEYCODE_DEL
+                                && prevText.isEmpty()) {
+                            safeKey(KEY_BACKSPACE);
+                            return true;
+                        }
+                        return super.sendKeyEvent(event);
+                    }
+                };
             }
         };
         bridgeView.setAlpha(0f);
