@@ -22,7 +22,9 @@ jobs:
           sudo apt-get install -y nasm pkg-config libssl-dev
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - name: Set up Java
         uses: actions/setup-java@v4
