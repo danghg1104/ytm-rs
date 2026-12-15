@@ -547,21 +547,32 @@ fn hwnd(_: &eframe::CreationContext) -> Option<*mut std::ffi::c_void> {
 }
 
 fn init_logging() {
-    let mut builder = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,ytm_rs=info")),
-    );
-    if let Some(path) = log_file_path() {
-        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if std::env::var_os("YTM_LOG").is_none_or(|v| v.is_empty()) {
-            let _ = std::fs::rename(data_dir().join("ytm-rs.log"), data_dir().join("ytm-rs.prev.log"));
-        }
-        if let Ok(file) = std::fs::File::create(&path) {
-            builder.target(env_logger::Target::Pipe(Box::new(file)));
-        }
+    #[cfg(target_os = "android")]
+    {
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_max_level(log::LevelFilter::Info)
+                .with_tag("ytm-rs"),
+        );
     }
-    builder.init();
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut builder = env_logger::Builder::from_env(
+            env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,ytm_rs=info")),
+        );
+        if let Some(path) = log_file_path() {
+            if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if std::env::var_os("YTM_LOG").is_none_or(|v| v.is_empty()) {
+                let _ = std::fs::rename(data_dir().join("ytm-rs.log"), data_dir().join("ytm-rs.prev.log"));
+            }
+            if let Ok(file) = std::fs::File::create(&path) {
+                builder.target(env_logger::Target::Pipe(Box::new(file)));
+            }
+        }
+        builder.init();
+    }
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log::error!("thread '{}' {info}", std::thread::current().name().unwrap_or("<unnamed>"));
