@@ -954,6 +954,41 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Spotify-style bottom navigation bar for narrow mobile portrait screens.
+pub fn mobile_nav_bar(app: &mut App, ui: &mut Ui) {
+    let full = ui.max_rect();
+    ui.painter().hline(full.x_range(), full.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.08)));
+    let p = app.page.clone();
+    let settings_open = app.settings_open;
+    let items: [(char, &str, Page, bool); 4] = [
+        (icon::HOUSE, crate::tr!("settings-home"), Page::Home, p == Page::Home && !settings_open),
+        (icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::NewReleases | Page::Mood(_)) && !settings_open),
+        (icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(_)) && !settings_open),
+        (icon::SETTINGS, crate::tr!("settings-title"), Page::Settings, settings_open),
+    ];
+    let col_w = (full.width() / items.len() as f32).max(1.0);
+    let mut go_to: Option<Page> = None;
+    for (i, (glyph, label, page, selected)) in items.into_iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(full.left() + i as f32 * col_w, full.top()), vec2(col_w, full.height()));
+        let resp = ui.interact(rect, ui.scope_id().with(("mobile-nav", i)), Sense::click());
+        let fg = if selected { theme::text() } else { theme::text_dim() };
+        icon_at(ui, pos2(rect.center().x, rect.center().y - 8.0), glyph, 20.0, fg);
+        ui.painter().text(
+            pos2(rect.center().x, rect.center().y + 13.0),
+            Align2::CENTER_CENTER,
+            label,
+            if selected { theme::semibold(11.0) } else { theme::regular(11.0) },
+            fg,
+        );
+        if resp.clicked() {
+            go_to = Some(page);
+        }
+    }
+    if let Some(page) = go_to {
+        app.actions.push(Action::Go(page));
+    }
+}
+
 /// The sidebar's edge, held.
 #[derive(Clone, Copy, Default)]
 struct Grab {
@@ -1215,20 +1250,23 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
         #[cfg(target_os = "macos")]
         ui.add_space((36.0 + ui.spacing().item_spacing.x) * sidebar_collapse(app, ui.ctx()));
+        let mobile_narrow = cfg!(target_os = "android") && ui.max_rect().width() < 520.0;
         let back = icon_button(ui, icon::CHEVRON_LEFT, 20.0, crate::tr!("nav-back"), false);
         if back.clicked() {
             app.nav_back(ui.ctx());
         }
-        if icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
-            app.nav_forward();
-        }
-        if refresh_button(ui).clicked() {
-            app.refresh();
+        if !mobile_narrow {
+            if icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
+                app.nav_forward();
+            }
+            if refresh_button(ui).clicked() {
+                app.refresh();
+            }
         }
         if show_logo && cfg!(target_os = "macos") {
             brand(app, ui);
         }
-        ui.add_space(12.0);
+        ui.add_space(if mobile_narrow { 6.0 } else { 12.0 });
 
         // Room for the account button, and the window buttons when they're over this row;
         // in a narrow window the box gives way rather than run under them.
