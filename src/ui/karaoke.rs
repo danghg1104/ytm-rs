@@ -683,10 +683,9 @@ fn line_synced_parts(l: &Line) -> Vec<Part> {
     line_synced_parts_with(l, LINE_SYNC_DELAY)
 }
 
-/// Words of a line with no word timing, `delay` seconds apart.
+/// Words of a line with no word timing, `delay` seconds apart (on Android, swept across the line's duration).
 fn line_synced_parts_with(l: &Line, delay: f64) -> Vec<Part> {
     let mut out = Vec::new();
-    let mut word = 0;
     let mut chunks: Vec<(String, bool)> = Vec::new();
     for c in l.text.chars() {
         let ws = c.is_whitespace();
@@ -695,14 +694,44 @@ fn line_synced_parts_with(l: &Line, delay: f64) -> Vec<Part> {
             _ => chunks.push((c.to_string(), ws)),
         }
     }
-    for (text, ws) in chunks {
-        let start = l.start + (word as f64 * delay * 1000.0) as i32;
-        out.push(Part { start, dur: 0, text, bg: false });
-        if !ws {
-            word += 1;
+    #[cfg(target_os = "android")]
+    {
+        let _ = delay;
+        let total_chars: usize = chunks.iter().filter(|(_, ws)| !ws).map(|(s, _)| s.chars().count().max(1)).sum();
+        let word_count = chunks.iter().filter(|(_, ws)| !ws).count();
+        let span_ms = if l.dur > 0 && word_count > 0 {
+            ((l.dur as f64) * 0.88).min(word_count as f64 * 650.0)
+        } else {
+            word_count as f64 * 260.0
+        };
+        let mut cursor = 0.0_f64;
+        for (text, ws) in chunks {
+            if ws || total_chars == 0 {
+                let start = l.start + cursor.round() as i32;
+                out.push(Part { start, dur: 0, text, bg: false });
+            } else {
+                let chars = text.chars().count().max(1) as f64;
+                let w_ms = (span_ms * (chars / total_chars as f64)).max(160.0);
+                let start = l.start + cursor.round() as i32;
+                let dur = w_ms.round() as i32;
+                out.push(Part { start, dur, text, bg: false });
+                cursor += w_ms;
+            }
         }
+        return out;
     }
-    out
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut word = 0;
+        for (text, ws) in chunks {
+            let start = l.start + (word as f64 * delay * 1000.0) as i32;
+            out.push(Part { start, dur: 0, text, bg: false });
+            if !ws {
+                word += 1;
+            }
+        }
+        out
+    }
 }
 
 /// Joining scripts (Arabic and friends) keep whole-word sweeps, as in the extension.
@@ -1038,13 +1067,17 @@ fn align_rows(mut g: Arc<Galley>, align: Align) -> Arc<Galley> {
 fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, width: f32, roman: Option<Roman>, trans: Option<&str>, agent: Option<&str>, romanized: bool) -> Block {
     let em = cfg.size;
     let rtl = crate::bidi::rtl_base(&l.text);
-    let own = if cfg.centered { Align::Center } else { Align::Left };
-    let align = match (cfg.agent_align, agent) {
-        (AgentAlign::Stock, Some("v2" | "v3")) => Align::Right,
-        (AgentAlign::Stock, Some("v1000")) => Align::Center,
-        (AgentAlign::OnlyV1Left, Some("v1") | None) => Align::Left,
-        (AgentAlign::OnlyV1Left, Some(_)) => Align::Right,
-        _ => own,
+    let own = if cfg.centered || cfg!(target_os = "android") { Align::Center } else { Align::Left };
+    let align = if cfg!(target_os = "android") {
+        Align::Center
+    } else {
+        match (cfg.agent_align, agent) {
+            (AgentAlign::Stock, Some("v2" | "v3")) => Align::Right,
+            (AgentAlign::Stock, Some("v1000")) => Align::Center,
+            (AgentAlign::OnlyV1Left, Some("v1") | None) => Align::Left,
+            (AgentAlign::OnlyV1Left, Some(_)) => Align::Right,
+            _ => own,
+        }
     };
     // Right-to-left lines start on the right (and the second singer's on the left).
     let align = match align {

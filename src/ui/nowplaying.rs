@@ -657,7 +657,7 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
     let lyrics_only = narrow || corner || fs_corner || layout == Layout::LyricsOnly;
     // reCover: the backdrop cover sits on the left, so the lyrics take the right side.
     let beside_cover = wide && layout == Layout::LyricsOnly && look.background.fullbleed(app.fullscreen);
-    let centered = portrait || (lyrics_only && !beside_cover);
+    let centered = cfg!(target_os = "android") || portrait || (lyrics_only && !beside_cover);
     let stacked_portrait = portrait && !lyrics_only;
     // Artwork alone: centered.
     let col_art = Rect::from_center_size(content.center(), vec2(content.width().min(content.height() * 0.9), content.height()));
