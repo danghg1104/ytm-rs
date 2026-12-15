@@ -21,7 +21,15 @@ impl App {
             });
         }
         #[cfg(target_os = "android")]
-        let _ = ctx;
+        {
+            let (slot, ctx) = (self.picked_uploads.clone(), ctx.clone());
+            crate::media::pick_files(1, true, "audio/*", move |files| {
+                if !files.is_empty() {
+                    *slot.lock().unwrap() = Some(files);
+                    ctx.request_repaint();
+                }
+            });
+        }
     }
 
     /// Open the system file picker for a playlist's new picture; it runs on its own thread,
@@ -40,7 +48,16 @@ impl App {
             });
         }
         #[cfg(target_os = "android")]
-        let _ = (ctx, playlist);
+        {
+            let (slot, ctx) = (self.picked_cover.clone(), ctx.clone());
+            crate::media::pick_files(2, false, "image/*", move |files| {
+                if let Some(file) = files.into_iter().next() {
+                    *slot.lock().unwrap() = Some((playlist, std::fs::read(&file).map_err(Into::into).and_then(|b| crate::art::playlist_cover(&b))));
+                    let _ = std::fs::remove_file(&file);
+                    ctx.request_repaint();
+                }
+            });
+        }
     }
 
     pub(super) fn upload_files(&mut self, files: Vec<std::path::PathBuf>) {

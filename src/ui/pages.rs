@@ -1785,11 +1785,12 @@ fn collection_details(app: &mut App, ui: &mut Ui, id: &str, look: &crate::preset
                 if super::actions::shareable(&target) && widgets::menu_action(ui, Some(icon::LINK), crate::tr!("ui-share")) {
                     acts.push(Action::Share(target.clone()));
                 }
-                if (crate::downloads::has_list_folder(id) || crate::downloads::any_listed(tracks))
-                    && widgets::menu_action(ui, Some(icon::FOLDER_OPEN), tr!("widget-show-in-folder"))
-                {
-                    crate::downloads::show_list(id, tracks);
-                }
+                        if !cfg!(target_os = "android")
+                            && (crate::downloads::has_list_folder(id) || crate::downloads::any_listed(tracks))
+                            && widgets::menu_action(ui, Some(icon::FOLDER_OPEN), tr!("widget-show-in-folder"))
+                        {
+                            crate::downloads::show_list(id, tracks);
+                        }
                 if let Some(kept) = kept
                     && widgets::menu_action(ui, Some(if kept { icon::CHECK } else { icon::DOWNLOAD }), crate::tr!("ui-keep-downloaded"))
                 {
@@ -2216,7 +2217,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                         app.actions.push(Action::Shuffle(songs.clone()));
                     }
                 }
-                if pill(ui, crate::tr!("nav-open-folder"), Some(icon::FOLDER_OPEN), false).clicked() {
+                if !cfg!(target_os = "android") && pill(ui, crate::tr!("nav-open-folder"), Some(icon::FOLDER_OPEN), false).clicked() {
                     crate::downloads::open_folder();
                 }
                 if !songs.is_empty() {
@@ -2409,6 +2410,14 @@ impl SettingsTab {
             (tr!("settings-group-accounts"), &[Account, Connections, Discord]),
             (tr!("settings-group-app"), &[General, Downloads, Shortcuts, Advanced, About]),
         ]
+    }
+
+    pub(super) const fn available_on_os(self) -> bool {
+        if cfg!(target_os = "android") {
+            !matches!(self, Self::Mini | Self::AppIcon | Self::Discord | Self::Shortcuts)
+        } else {
+            true
+        }
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -2731,7 +2740,7 @@ fn settings_body(app: &mut App, ui: &mut Ui, rect: Rect) {
         egui::Frame::new().inner_margin(egui::Margin { left: side, right: side, top: 0, bottom: 0 }).show(ui, |ui| {
             ui.set_width(col);
             if filtering() {
-                for tab in SettingsTab::ALL {
+                for tab in SettingsTab::ALL.into_iter().filter(|t| t.available_on_os()) {
                     FILTER.with_borrow_mut(|f| f.tab = tab.label());
                     settings_tab(app, ui, tab);
                 }
@@ -2847,7 +2856,9 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
             settings_storage(app, ui);
         }
         SettingsTab::About => {
-            settings_updates(app, ui);
+            if !cfg!(target_os = "android") {
+                settings_updates(app, ui);
+            }
             settings_about(app, ui);
             if !filtering() {
                 settings_sign_off(app, ui);
@@ -2867,6 +2878,9 @@ fn settings_nav(app: &mut App, ui: &mut Ui, chevrons: bool) {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if i == 0 { 24.0 } else { 34.0 }), Sense::hover());
             ui.painter().text(pos2(rect.left() + 10.0, rect.bottom() - 7.0), Align2::LEFT_BOTTOM, group, theme::semibold(12.0), theme::text_faint());
             for &tab in tabs {
+                if !tab.available_on_os() {
+                    continue;
+                }
                 let selected = !chevrons && !filtering() && tab == app.settings_tab;
                 if settings_nav_row(ui, tab, selected, chevrons, accent).clicked() {
                     pick = Some(tab);
@@ -3357,12 +3371,14 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-downloads"), None, Some(tr!("settings-downloads-note")), |ui| {
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, tr!("settings-download-folder"), Some(&folder), |ui| {
-            if pill(ui, tr!("settings-change"), None, false).clicked() {
-                crate::downloads::pick_folder(ui.ctx());
-            }
-            ui.add_space(6.0);
-            if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
-                crate::downloads::open_folder();
+            if !cfg!(target_os = "android") {
+                if pill(ui, tr!("settings-change"), None, false).clicked() {
+                    crate::downloads::pick_folder(ui.ctx());
+                }
+                ui.add_space(6.0);
+                if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
+                    crate::downloads::open_folder();
+                }
             }
         });
         divider(ui);
@@ -3897,8 +3913,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.chrome_applied = Some(String::new());
             }
         });
-        divider(ui);
-        settings_zoom(ui);
+        if !cfg!(target_os = "android") {
+            divider(ui);
+            settings_zoom(ui);
+        }
         divider(ui);
         setting_row(ui, tr!("settings-animation-speed"), Some(tr!("settings-animation-speed-desc")), |ui| {
             anim_speed_stepper(ui, &mut app.anim_speed);
@@ -4155,26 +4173,28 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
-        divider(ui);
-        // Linux tray icons only open their menu on click.
-        let how = if cfg!(target_os = "linux") {
-            tr!("settings-close-to-tray-desc-linux")
-        } else {
-            tr!("settings-close-to-tray-desc")
-        };
-        setting_row(ui, tr!("settings-close-to-tray"), Some(how), |ui| {
-            toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray"));
-        });
-        if let Some(e) = &app.tray_error {
-            ui.label(RichText::new(e).font(theme::regular(12.5)).color(theme::RED));
-            ui.add_space(8.0);
-        }
-        // Linux tray icons can't tell a click from a menu request.
-        if app.close_to_tray && !cfg!(target_os = "linux") {
+        if !cfg!(target_os = "android") {
             divider(ui);
-            setting_row(ui, tr!("settings-tray-click-plays"), Some(tr!("settings-tray-click-plays-desc")), |ui| {
-                toggle(ui, &mut app.tray_click_plays, tr!("settings-tray-click-plays"));
+            // Linux tray icons only open their menu on click.
+            let how = if cfg!(target_os = "linux") {
+                tr!("settings-close-to-tray-desc-linux")
+            } else {
+                tr!("settings-close-to-tray-desc")
+            };
+            setting_row(ui, tr!("settings-close-to-tray"), Some(how), |ui| {
+                toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray"));
             });
+            if let Some(e) = &app.tray_error {
+                ui.label(RichText::new(e).font(theme::regular(12.5)).color(theme::RED));
+                ui.add_space(8.0);
+            }
+            // Linux tray icons can't tell a click from a menu request.
+            if app.close_to_tray && !cfg!(target_os = "linux") {
+                divider(ui);
+                setting_row(ui, tr!("settings-tray-click-plays"), Some(tr!("settings-tray-click-plays-desc")), |ui| {
+                    toggle(ui, &mut app.tray_click_plays, tr!("settings-tray-click-plays"));
+                });
+            }
         }
         if crate::autostart::supported() {
             use crate::autostart::Start;
@@ -4224,14 +4244,16 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
                 m.set_enabled(app.media_controls);
             }
         });
-        divider(ui);
-        setting_row(ui, tr!("settings-collapse-sidebar"), Some(tr!("settings-collapse-sidebar-desc")), |ui| {
-            // What shows: a theme that starts as a rail turns the setting around.
-            let mut collapsed = super::shell::is_rail(app);
-            if toggle(ui, &mut collapsed, tr!("settings-collapse-sidebar")).changed() {
-                app.sidebar_collapsed = !app.sidebar_collapsed;
-            }
-        });
+        if !cfg!(target_os = "android") {
+            divider(ui);
+            setting_row(ui, tr!("settings-collapse-sidebar"), Some(tr!("settings-collapse-sidebar-desc")), |ui| {
+                // What shows: a theme that starts as a rail turns the setting around.
+                let mut collapsed = super::shell::is_rail(app);
+                if toggle(ui, &mut collapsed, tr!("settings-collapse-sidebar")).changed() {
+                    app.sidebar_collapsed = !app.sidebar_collapsed;
+                }
+            });
+        }
     });
 }
 
@@ -4258,31 +4280,33 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
         }
-        let api = crate::renderer::api_name();
-        let title = tr!("settings-draw-with", api = api);
-        let desc = tr!("extra-renderer-desc", api = api);
-        setting_row(ui, &title, Some(&desc), |ui| {
-            if toggle(ui, &mut app.wgpu_renderer, &title).changed() {
-                use crate::renderer::Renderer;
-                let r = if app.wgpu_renderer { Renderer::Wgpu } else { Renderer::OpenGl };
-                if let Err(e) = crate::renderer::save(app.backend.data_dir(), r) {
-                    log::warn!("renderer: couldn't save the setting: {e}");
-                }
-            }
-        });
-        if cfg!(windows) {
-            divider(ui);
-            let title = tr!("settings-disable-rtss");
-            let desc = tr!("settings-disable-rtss-desc");
-            setting_row(ui, title, Some(desc), |ui| {
-                if toggle(ui, &mut app.disable_rtss, title).changed()
-                    && let Err(e) = crate::rtss::save(app.backend.data_dir(), app.disable_rtss)
-                {
-                    log::warn!("rtss: couldn't save the setting: {e}");
+        if !cfg!(target_os = "android") {
+            let api = crate::renderer::api_name();
+            let title = tr!("settings-draw-with", api = api);
+            let desc = tr!("extra-renderer-desc", api = api);
+            setting_row(ui, &title, Some(&desc), |ui| {
+                if toggle(ui, &mut app.wgpu_renderer, &title).changed() {
+                    use crate::renderer::Renderer;
+                    let r = if app.wgpu_renderer { Renderer::Wgpu } else { Renderer::OpenGl };
+                    if let Err(e) = crate::renderer::save(app.backend.data_dir(), r) {
+                        log::warn!("renderer: couldn't save the setting: {e}");
+                    }
                 }
             });
+            if cfg!(windows) {
+                divider(ui);
+                let title = tr!("settings-disable-rtss");
+                let desc = tr!("settings-disable-rtss-desc");
+                setting_row(ui, title, Some(desc), |ui| {
+                    if toggle(ui, &mut app.disable_rtss, title).changed()
+                        && let Err(e) = crate::rtss::save(app.backend.data_dir(), app.disable_rtss)
+                    {
+                        log::warn!("rtss: couldn't save the setting: {e}");
+                    }
+                });
+            }
+            divider(ui);
         }
-        divider(ui);
         setting_row(ui, tr!("settings-settings-file"), Some(tr!("settings-settings-file-desc")), |ui| {
             if pill(ui, tr!("settings-import-settings"), None, false).clicked() {
                 app.pick_settings_import(ui.ctx());

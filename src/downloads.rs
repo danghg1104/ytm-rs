@@ -477,8 +477,10 @@ pub fn open_dir(dir: &Path) {
     }
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(dir).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let _ = crate::open::url(dir);
+    #[cfg(target_os = "android")]
+    let _ = dir;
 }
 
 /// Open the song's folder in Explorer with the file selected.
@@ -493,7 +495,7 @@ pub fn show_file(path: &Path) {
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
     // Linux: the file manager's ShowItems selects it (Nautilus, Dolphin, Nemo, …);
     // without one, just open the folder.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {
         // dbus-send splits an array at commas: one in the name is escaped.
         let uri = url::Url::from_file_path(path).map(|u| u.to_string().replace(',', "%2C")).unwrap_or_default();
@@ -507,6 +509,8 @@ pub fn show_file(path: &Path) {
             let _ = crate::open::url(dir);
         }
     }
+    #[cfg(target_os = "android")]
+    let _ = path;
 }
 
 /// Show an album's or playlist's downloads (`tracks`: its songs, when known): its own

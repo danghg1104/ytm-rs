@@ -2481,9 +2481,17 @@ impl eframe::App for App {
         }
         self.sync_look();
         #[cfg(target_os = "android")]
-        crate::media::sync_soft_input(ctx);
-        #[cfg(target_os = "android")]
-        crate::media::handle_back(self, ctx);
+        {
+            crate::media::sync_soft_input(ctx);
+            crate::media::handle_back(self, ctx);
+            if let Some(status) = crate::media::take_save_status() {
+                match status {
+                    Ok(name) if !name.is_empty() => self.toast(format!("Đã lưu: {name}")),
+                    Ok(_) => self.toast(crate::tr!("status-settings-exported")),
+                    Err(e) => self.toast(e),
+                }
+            }
+        }
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();
@@ -2865,6 +2873,8 @@ impl eframe::App for App {
             titlebar::drag_area_over_search(ui, egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), titlebar::HEIGHT)), "main");
         }
         let mobile_portrait = cfg!(target_os = "android") && screen.width() < 600.0;
+        let ime_bottom = if cfg!(target_os = "android") { crate::media::ime_bottom_dp(ctx.pixels_per_point()) } else { 0.0 };
+        let bottom_bars = if self.fullscreen { 0.0 } else { self.bar_height() + if mobile_portrait && !covered && !self.np_open { 58.0 } else { 0.0 } };
         let mut floating_slot = None;
         if mobile_portrait && !self.fullscreen && !covered && !self.np_open {
             egui::Panel::bottom("mobile_nav")
@@ -3017,6 +3027,14 @@ impl eframe::App for App {
                     shell::queue_resize_handle(self, &ctx, panel.response.rect, room);
                 }
             }
+            if ime_bottom > bottom_bars {
+                egui::Panel::bottom("ime_pad")
+                    .resizable(false)
+                    .exact_size(ime_bottom - bottom_bars)
+                    .frame(egui::Frame::NONE)
+                    .show_separator_line(false)
+                    .show(ui, |_| {});
+            }
             let sheet = app_style.sheet.map_or((Color32::TRANSPARENT, 0), |[a, r]| (theme::glass(a), r as u8));
             let central_margin = if mobile_portrait {
                 egui::Margin { left: 12, right: 12, top: titlebar::top_margin(10, 42.0), bottom: 0 }
@@ -3086,9 +3104,8 @@ impl eframe::App for App {
         if self.np_open {
             self.settings_open = false;
         }
-        let mobile_nav_h = if mobile_portrait && !self.fullscreen && !self.np_open { 58.0 } else { 0.0 };
-        let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() + mobile_nav_h };
-        pages::settings_sheet(self, &ctx, screen.with_max_y(screen.bottom() - under_bar));
+        let bottom_obscured = bottom_bars.max(ime_bottom);
+        pages::settings_sheet(self, &ctx, screen.with_max_y((screen.bottom() - bottom_obscured).max(screen.top() + 120.0)));
         if np > 0.001 {
             theme::set_mode(&ctx, false);
             nowplaying::overlay(self, &ctx, now);
@@ -3479,9 +3496,17 @@ fn frame_pace(raw: &egui::RawInput, full_rate: bool) {
 
 /// Start this exe again once this process has saved and exited.
 fn relaunch() {
-    let Ok(exe) = std::env::current_exe() else { return };
-    log::info!("restarting");
-    crate::update::start_after_exit(&exe);
+    #[cfg(target_os = "android")]
+    {
+        crate::media::restart_app();
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let Ok(exe) = std::env::current_exe() else { return };
+        log::info!("restarting");
+        crate::update::start_after_exit(&exe);
+    }
 }
 
 /// The last unfiltered Home feed, shown at launch until the new one arrives.

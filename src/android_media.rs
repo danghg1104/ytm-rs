@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -60,8 +61,12 @@ static WAS_WANTS_IME: AtomicBool = AtomicBool::new(false);
 static POINTER_UP: AtomicBool = AtomicBool::new(false);
 static BACK_PRESSED: AtomicBool = AtomicBool::new(false);
 static BACK_CAN_CONSUME: AtomicBool = AtomicBool::new(false);
+static IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 type LoginCallback = Box<dyn FnOnce(crate::login::Outcome) + Send>;
 static LOGIN_CB: Mutex<Option<LoginCallback>> = Mutex::new(None);
+type PickCallback = Box<dyn FnOnce(Vec<PathBuf>) + Send>;
+static PICK_CB: Mutex<Option<(jint, PickCallback)>> = Mutex::new(None);
+static SAVE_STATUS: Mutex<Option<Result<String, String>>> = Mutex::new(None);
 
 pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
     if JNI_STATE.get().is_some() {
@@ -226,6 +231,189 @@ pub fn forget_login() {
     };
     let cls = JClass::from(cls_obj);
     let _ = env.call_static_method(&cls, "forgetAll", "()V", &[]);
+}
+
+fn wake_ui() {
+    if let Some(sink) = EVENT_SINK.get()
+        && let Ok(guard) = sink.lock()
+    {
+        (guard.1)();
+    }
+}
+
+pub fn on_ime_height(bottom_px: jint) {
+    IME_BOTTOM_PX.store(bottom_px.max(0), Ordering::Relaxed);
+    wake_ui();
+}
+
+pub fn ime_bottom_dp(pixels_per_point: f32) -> f32 {
+    (IME_BOTTOM_PX.load(Ordering::Relaxed).max(0) as f32) / pixels_per_point.max(1.0)
+}
+
+pub fn open_url(url: &str) -> bool {
+    let Some(jni) = JNI_STATE.get() else {
+        return false;
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return false;
+    };
+    let Ok(jurl) = env.new_string(url) else {
+        return false;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else {
+        return false;
+    };
+    let cls = JClass::from(cls_obj);
+    env.call_static_method(
+        &cls,
+        "openUrl",
+        "(Landroid/app/Activity;Ljava/lang/String;)Z",
+        &[JValue::Object(jni.context.as_obj()), JValue::Object(&jurl)],
+    )
+    .and_then(|v| v.z())
+    .unwrap_or(false)
+}
+
+pub fn set_keep_screen_on(on: bool) {
+    let Some(jni) = JNI_STATE.get() else {
+        return;
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else {
+        return;
+    };
+    let cls = JClass::from(cls_obj);
+    let _ = env.call_static_method(
+        &cls,
+        "setKeepScreenOn",
+        "(Landroid/app/Activity;Z)V",
+        &[JValue::Object(jni.context.as_obj()), JValue::Bool(u8::from(on))],
+    );
+}
+
+pub fn restart_app() {
+    let Some(jni) = JNI_STATE.get() else {
+        return;
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else {
+        return;
+    };
+    let cls = JClass::from(cls_obj);
+    let _ = env.call_static_method(
+        &cls,
+        "restartApp",
+        "(Landroid/app/Activity;)V",
+        &[JValue::Object(jni.context.as_obj())],
+    );
+}
+
+pub fn pick_files(kind: jint, multiple: bool, mime: &str, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+    let Some(jni) = JNI_STATE.get() else {
+        done(Vec::new());
+        return;
+    };
+    if let Ok(mut slot) = PICK_CB.lock() {
+        *slot = Some((kind, Box::new(done)));
+    }
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        if let Ok(mut slot) = PICK_CB.lock()
+            && let Some((_, cb)) = slot.take()
+        {
+            cb(Vec::new());
+        }
+        return;
+    };
+    let Ok(jmime) = env.new_string(mime) else {
+        return;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else {
+        return;
+    };
+    let cls = JClass::from(cls_obj);
+    if let Err(e) = env.call_static_method(
+        &cls,
+        "pickFiles",
+        "(Landroid/app/Activity;IZLjava/lang/String;)V",
+        &[
+            JValue::Object(jni.context.as_obj()),
+            JValue::Int(kind),
+            JValue::Bool(u8::from(multiple)),
+            JValue::Object(&jmime),
+        ],
+    ) {
+        log::warn!("android_media: pickFiles failed: {e}");
+        if let Ok(mut slot) = PICK_CB.lock()
+            && let Some((_, cb)) = slot.take()
+        {
+            cb(Vec::new());
+        }
+    }
+}
+
+pub fn on_files_picked(mut env: jni::JNIEnv<'_>, kind: jint, joined_paths: JString<'_>) {
+    let raw: String = env.get_string(&joined_paths).map(Into::into).unwrap_or_default();
+    let paths: Vec<PathBuf> = raw.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+    if let Ok(mut slot) = PICK_CB.lock()
+        && slot.as_ref().is_some_and(|(k, _)| *k == kind)
+        && let Some((_, cb)) = slot.take()
+    {
+        cb(paths);
+    }
+    wake_ui();
+}
+
+pub fn save_document(kind: jint, mime: &str, file_name: &str, src_path: &Path) -> bool {
+    let Some(jni) = JNI_STATE.get() else {
+        return false;
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return false;
+    };
+    let Ok(jmime) = env.new_string(mime) else {
+        return false;
+    };
+    let Ok(jname) = env.new_string(file_name) else {
+        return false;
+    };
+    let Ok(jsrc) = env.new_string(src_path.to_string_lossy().as_ref()) else {
+        return false;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else {
+        return false;
+    };
+    let cls = JClass::from(cls_obj);
+    env.call_static_method(
+        &cls,
+        "saveDocument",
+        "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        &[
+            JValue::Object(jni.context.as_obj()),
+            JValue::Int(kind),
+            JValue::Object(&jmime),
+            JValue::Object(&jname),
+            JValue::Object(&jsrc),
+        ],
+    )
+    .is_ok()
+}
+
+pub fn on_save_done(mut env: jni::JNIEnv<'_>, _kind: jint, ok: jni::sys::jboolean, label: JString<'_>) {
+    if ok != 0 {
+        let name: String = env.get_string(&label).map(Into::into).unwrap_or_default();
+        if let Ok(mut slot) = SAVE_STATUS.lock() {
+            *slot = Some(Ok(name));
+        }
+        wake_ui();
+    }
+}
+
+pub fn take_save_status() -> Option<Result<String, String>> {
+    SAVE_STATUS.lock().ok().and_then(|mut s| s.take())
 }
 
 pub fn on_back() -> bool {

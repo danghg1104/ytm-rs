@@ -3,13 +3,19 @@ package com.grapedjuice.ytmrs;
 import android.Manifest;
 import android.app.Activity;
 import android.app.NativeActivity;
+import android.content.ClipData;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -25,6 +31,13 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.window.OnBackInvokedDispatcher;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+
 public class YtmActivity extends NativeActivity {
     static {
         System.loadLibrary("ytm_rs");
@@ -34,14 +47,22 @@ public class YtmActivity extends NativeActivity {
     private static final int KEY_ENTER = 2;
     private static final int KEY_TAB = 3;
     private static final int KEY_ESCAPE = 4;
+    private static final int REQ_OPEN_DOC = 2001;
+    private static final int REQ_SAVE_DOC = 2002;
 
     private static native void nativeOnImeText(String text);
     private static native void nativeOnImeKey(int keyCode);
+    private static native void nativeOnImeHeight(int bottomPx);
     private static native boolean nativeOnBack();
+    private static native void nativeOnFilesPicked(int kind, String joinedPaths);
+    private static native void nativeOnSaveDone(int kind, boolean ok, String label);
 
     private EditText bridgeView;
     private boolean suppressWatcher = false;
     private String prevText = "";
+    private static volatile int pendingPickKind = 0;
+    private static volatile int pendingSaveKind = 0;
+    private static volatile String pendingSavePath = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -170,6 +191,17 @@ public class YtmActivity extends NativeActivity {
 
         addContentView(bridgeView, new ViewGroup.LayoutParams(1, 1));
 
+        getWindow().getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
+            int imeBottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            } else {
+                imeBottom = Math.max(0, insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
+            }
+            safeImeHeight(imeBottom);
+            return v.onApplyWindowInsets(insets);
+        });
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
@@ -284,7 +316,197 @@ public class YtmActivity extends NativeActivity {
                 imm.hideSoftInputFromWindow(ytm.bridgeView.getWindowToken(), 0);
                 ytm.enableImmersiveFullscreen();
             }
+            ytm.getWindow().getDecorView().requestApplyInsets();
         });
+    }
+
+    public static boolean openUrl(Activity activity, String url) {
+        if (activity == null || url == null || url.isEmpty()) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static void setKeepScreenOn(Activity activity, boolean on) {
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (on) {
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
+
+    public static void restartApp(Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            Intent launch = activity.getPackageManager().getLaunchIntentForPackage(activity.getPackageName());
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                activity.startActivity(launch);
+            }
+            activity.finishAndRemoveTask();
+            Runtime.getRuntime().exit(0);
+        });
+    }
+
+    public static void pickFiles(Activity activity, int kind, boolean multiple, String mime) {
+        if (activity == null) {
+            safeFilesPicked(kind, "");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                pendingPickKind = kind;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(mime != null && !mime.isEmpty() ? mime : "*/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+                activity.startActivityForResult(intent, REQ_OPEN_DOC);
+            } catch (Exception ignored) {
+                pendingPickKind = 0;
+                safeFilesPicked(kind, "");
+            }
+        });
+    }
+
+    public static void saveDocument(Activity activity, int kind, String mime, String fileName, String srcPath) {
+        if (activity == null || srcPath == null || srcPath.isEmpty()) {
+            safeSaveDone(kind, false, "");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                pendingSaveKind = kind;
+                pendingSavePath = srcPath;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(mime != null && !mime.isEmpty() ? mime : "application/octet-stream");
+                intent.putExtra(Intent.EXTRA_TITLE, fileName != null ? fileName : "export");
+                activity.startActivityForResult(intent, REQ_SAVE_DOC);
+            } catch (Exception ignored) {
+                pendingSaveKind = 0;
+                pendingSavePath = null;
+                safeSaveDone(kind, false, "");
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_OPEN_DOC) {
+            int kind = pendingPickKind;
+            pendingPickKind = 0;
+            if (kind == 0) {
+                return;
+            }
+            if (resultCode != RESULT_OK || data == null) {
+                safeFilesPicked(kind, "");
+                return;
+            }
+            ArrayList<Uri> uris = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) {
+                        uris.add(u);
+                    }
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            new Thread(() -> {
+                ArrayList<String> paths = new ArrayList<>();
+                File dir = new File(getCacheDir(), "picked");
+                if (!dir.exists()) {
+                    dir.mkdirs();
+                }
+                for (int i = 0; i < uris.size(); i++) {
+                    Uri uri = uris.get(i);
+                    String name = queryDisplayName(uri);
+                    if (name == null || name.isEmpty()) {
+                        name = "file_" + i;
+                    }
+                    name = name.replaceAll("[\\r\\n/\\\\:]", "_");
+                    File out = new File(dir, System.currentTimeMillis() + "_" + i + "_" + name);
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         OutputStream os = new FileOutputStream(out)) {
+                        if (in == null) {
+                            continue;
+                        }
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                        }
+                        paths.add(out.getAbsolutePath());
+                    } catch (Exception ignored) {
+                    }
+                }
+                safeFilesPicked(kind, TextUtils.join("\n", paths));
+            }).start();
+        } else if (requestCode == REQ_SAVE_DOC) {
+            int kind = pendingSaveKind;
+            String srcPath = pendingSavePath;
+            pendingSaveKind = 0;
+            pendingSavePath = null;
+            if (kind == 0 || srcPath == null) {
+                return;
+            }
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                new File(srcPath).delete();
+                safeSaveDone(kind, false, "");
+                return;
+            }
+            Uri dest = data.getData();
+            new Thread(() -> {
+                boolean ok = false;
+                String label = queryDisplayName(dest);
+                try (InputStream in = new FileInputStream(srcPath);
+                     OutputStream os = getContentResolver().openOutputStream(dest)) {
+                    if (os != null) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                        }
+                        os.flush();
+                        ok = true;
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    new File(srcPath).delete();
+                }
+                safeSaveDone(kind, ok, label != null ? label : "");
+            }).start();
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    return c.getString(idx);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return uri.getLastPathSegment();
     }
 
     private static void safeText(String text) {
@@ -297,6 +519,27 @@ public class YtmActivity extends NativeActivity {
     private static void safeKey(int keyCode) {
         try {
             nativeOnImeKey(keyCode);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private static void safeImeHeight(int bottomPx) {
+        try {
+            nativeOnImeHeight(bottomPx);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private static void safeFilesPicked(int kind, String joinedPaths) {
+        try {
+            nativeOnFilesPicked(kind, joinedPaths != null ? joinedPaths : "");
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private static void safeSaveDone(int kind, boolean ok, String label) {
+        try {
+            nativeOnSaveDone(kind, ok, label != null ? label : "");
         } catch (UnsatisfiedLinkError ignored) {
         }
     }

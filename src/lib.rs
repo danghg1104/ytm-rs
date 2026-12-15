@@ -333,11 +333,44 @@ pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeKey(
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeHeight(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    bottom_px: jni::sys::jint,
+) {
+    media::on_ime_height(bottom_px);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnBack(
     _env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
 ) -> jni::sys::jboolean {
     u8::from(media::on_back())
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnFilesPicked(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    kind: jni::sys::jint,
+    joined_paths: jni::objects::JString<'_>,
+) {
+    media::on_files_picked(env, kind, joined_paths);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnSaveDone(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    kind: jni::sys::jint,
+    ok: jni::sys::jboolean,
+    label: jni::objects::JString<'_>,
+) {
+    media::on_save_done(env, kind, ok, label);
 }
 
 #[cfg(target_os = "android")]

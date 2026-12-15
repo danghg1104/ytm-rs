@@ -52,6 +52,7 @@ pub fn restore_session(cmd: &mut Command, original: Option<&Original>) {
 }
 
 /// The opener's command for `target` (a link or a path), as the user's session would run it.
+#[cfg(any(test, all(unix, not(any(target_os = "macos", target_os = "android")))))]
 fn command(target: &OsStr, original: Option<&Original>) -> Command {
     let mut cmd = Command::new("xdg-open");
     cmd.arg(target);
@@ -60,7 +61,7 @@ fn command(target: &OsStr, original: Option<&Original>) -> Command {
 }
 
 /// Open a link or a path with the desktop's opener.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
     use std::process::Stdio;
     let original = Original::from_env(|k| std::env::var_os(k));
@@ -70,6 +71,22 @@ pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// Open a URL with Android's default browser / handler via `ACTION_VIEW`.
+#[cfg(target_os = "android")]
+pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
+    let Some(s) = target.as_ref().to_str() else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "non-utf8 target"));
+    };
+    if !(s.starts_with("http://") || s.starts_with("https://")) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "cannot open local path on Android"));
+    }
+    if crate::media::open_url(s) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("could not start ACTION_VIEW"))
+    }
 }
 
 /// Linux: links egui was asked to open (`ctx.open_url`, hyperlinks) are opened here, with

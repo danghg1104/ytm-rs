@@ -360,7 +360,12 @@ mod os {
     pub struct Hold;
 
     impl Hold {
-        pub fn set(&mut self, _: Keep) {}
+        pub fn set(&mut self, keep: Keep) {
+            #[cfg(target_os = "android")]
+            crate::media::set_keep_screen_on(keep == Keep::Display);
+            #[cfg(not(target_os = "android"))]
+            let _ = keep;
+        }
     }
 }
 

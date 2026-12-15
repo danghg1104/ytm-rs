@@ -234,7 +234,7 @@ impl App {
                     .fixed_size(size)
                     .collapsible(false)
                     .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, ime_y_offset(ctx)))
                     .open(&mut open)
                     .show(ctx, |ui| {
                         egui::Frame::new().inner_margin(egui::Margin { left: 22, right: 22, top: 6, bottom: 18 }).show(ui, |ui| {
@@ -294,7 +294,7 @@ impl App {
         ));
         // The same modal card as "Delete playlist?" and the update dialog.
         widgets::modal_extras(ctx, modal_id);
-        let modal = egui::Modal::new(modal_id).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
+        let modal = egui::Modal::new(modal_id).area(modal_area(ctx, modal_id)).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
             ui.set_width(440.0_f32.min(ctx.content_rect().width() - 48.0));
             egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 24, bottom: 22 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -510,6 +510,17 @@ impl App {
                     }
                 });
             }
+            #[cfg(target_os = "android")]
+            {
+                let (slot, ctx, song_ms) = (d.picked_import.clone(), ui.ctx().clone(), d.track_duration_ms);
+                crate::media::pick_files(4, false, "*/*", move |files| {
+                    if let Some(path) = files.into_iter().next() {
+                        *slot.lock().unwrap() = Some(import_lyrics(&path, song_ms));
+                        let _ = std::fs::remove_file(&path);
+                        ctx.request_repaint();
+                    }
+                });
+            }
         }
         if let Some(picked) = d.picked_import.lock().unwrap().take() {
             match picked {
@@ -588,7 +599,7 @@ impl App {
     fn backup_stream_dialog(&mut self, ctx: &egui::Context) {
         let id = egui::Id::unique("backup-stream-dialog");
         widgets::modal_extras(ctx, id);
-        let modal = egui::Modal::new(id).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
+        let modal = egui::Modal::new(id).area(modal_area(ctx, id)).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
             ui.set_width(400.0_f32.min(ctx.content_rect().width() - 48.0));
             egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 24, bottom: 22 }).show(ui, |ui| {
                 ui.label(egui::RichText::new(tr!("settings-backup-stream-prompt-title")).font(theme::bold(22.0)).color(theme::text()));
@@ -1151,7 +1162,7 @@ fn download_confirmation(ctx: &egui::Context, prompt: &DownloadConfirmation, acc
     };
     let id = egui::Id::unique("confirm-download");
     widgets::modal_extras(ctx, id);
-    let modal = egui::Modal::new(id).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
+    let modal = egui::Modal::new(id).area(modal_area(ctx, id)).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
         ui.set_width(440.0_f32.min(ctx.content_rect().width() - 48.0));
         egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 24, bottom: 22 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -1173,12 +1184,30 @@ fn download_confirmation(ctx: &egui::Context, prompt: &DownloadConfirmation, acc
     }
 }
 
+fn ime_y_offset(ctx: &egui::Context) -> f32 {
+    #[cfg(target_os = "android")]
+    {
+        let ime = crate::media::ime_bottom_dp(ctx.pixels_per_point());
+        if ime > 0.0 {
+            return -(ime * 0.45).min(ctx.content_rect().height() * 0.25);
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = ctx;
+    0.0
+}
+
+fn modal_area(ctx: &egui::Context, id: egui::Id) -> egui::Area {
+    egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, ime_y_offset(ctx)))
+}
+
 /// A question like "Delete playlist?" as a modal card, its answer in red: Some(true)
 /// yes, Some(false) cancel, None still open. `name` is the button's, for screen readers.
 fn confirm(ctx: &egui::Context, heading: &str, body: &str, label: &str, name: &str) -> Option<bool> {
     let mut answer = None;
-    widgets::modal_extras(ctx, egui::Id::unique("confirm-delete"));
-    let modal = egui::Modal::new(egui::Id::unique("confirm-delete")).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
+    let cid = egui::Id::unique("confirm-delete");
+    widgets::modal_extras(ctx, cid);
+    let modal = egui::Modal::new(cid).area(modal_area(ctx, cid)).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
         ui.set_width(400.0_f32.min(ctx.content_rect().width() - 48.0));
         egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 24, bottom: 22 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);

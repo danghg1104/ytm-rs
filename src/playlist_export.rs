@@ -31,8 +31,10 @@ impl Format {
             .save_file());
         #[cfg(target_os = "android")]
         let path: Option<PathBuf> = {
-            let _ = (label, name);
-            None
+            let _ = label;
+            let dir = crate::data_dir().join("exports");
+            std::fs::create_dir_all(&dir)?;
+            Some(dir.join(format!("{name}.{extension}")))
         };
         if let Some(path) = &path {
             // Validate the name from the picker so its overwrite confirmation stays valid.
@@ -60,6 +62,18 @@ impl Format {
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temp);
+        }
+        #[cfg(target_os = "android")]
+        if result.is_ok() {
+            let mime = match self {
+                Self::Csv => "text/csv",
+                Self::Json => "application/json",
+            };
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("playlist");
+            if !crate::media::save_document(2, mime, file_name, path) {
+                let _ = std::fs::remove_file(path);
+                anyhow::bail!("Could not open Android file saver");
+            }
         }
         result
     }

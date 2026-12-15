@@ -149,7 +149,11 @@ impl App {
             });
         }
         #[cfg(target_os = "android")]
-        let _ = ctx;
+        {
+            let path = crate::data_dir().join("exports").join("dan-music-settings.json");
+            *self.settings_file.lock().unwrap() = Some(Picked::Export(path));
+            ctx.request_repaint();
+        }
     }
 
     /// Settings › Advanced › Import: the file picked and read on its own thread.
@@ -166,7 +170,16 @@ impl App {
             });
         }
         #[cfg(target_os = "android")]
-        let _ = ctx;
+        {
+            let (slot, ctx) = (self.settings_file.clone(), ctx.clone());
+            crate::media::pick_files(3, false, "*/*", move |files| {
+                if let Some(path) = files.into_iter().next() {
+                    *slot.lock().unwrap() = Some(Picked::Import(read(&path)));
+                    let _ = std::fs::remove_file(&path);
+                    ctx.request_repaint();
+                }
+            });
+        }
     }
 
     /// Export to, or import from, the file a picker handed over. An import that's
@@ -180,8 +193,21 @@ impl App {
                 // What's on screen now, not what was last saved.
                 eframe::App::save(self, storage);
                 let text = export(|k| storage.get_string(k));
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
                 match std::fs::write(&path, text) {
-                    Ok(()) => self.toast(crate::tr!("status-settings-exported")),
+                    Ok(()) => {
+                        #[cfg(target_os = "android")]
+                        {
+                            if !crate::media::save_document(1, "application/json", "dan-music-settings.json", &path) {
+                                let _ = std::fs::remove_file(&path);
+                                self.toast(crate::tr!("status-settings-export-failed", error = "Android file saver unavailable"));
+                            }
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        self.toast(crate::tr!("status-settings-exported"));
+                    }
                     Err(e) => {
                         log::warn!("settings: couldn't export: {e}");
                         self.toast(crate::tr!("status-settings-export-failed", error = e.to_string()));
