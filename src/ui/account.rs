@@ -9,28 +9,38 @@ use super::App;
 impl App {
     /// Open the system file picker for songs to upload; it runs on its own thread.
     pub(super) fn pick_uploads(&self, ctx: &egui::Context) {
-        let (slot, ctx) = (self.picked_uploads.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let files = super::picking(|| rfd::FileDialog::new().set_title(crate::tr!("nav-upload-music")).add_filter("Audio", UPLOAD_EXTS).pick_files());
-            if let Some(files) = files {
-                *slot.lock().unwrap() = Some(files);
-                ctx.request_repaint();
-            }
-        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let (slot, ctx) = (self.picked_uploads.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let files = super::picking(|| rfd::FileDialog::new().set_title(crate::tr!("nav-upload-music")).add_filter("Audio", UPLOAD_EXTS).pick_files());
+                if let Some(files) = files {
+                    *slot.lock().unwrap() = Some(files);
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        let _ = ctx;
     }
 
     /// Open the system file picker for a playlist's new picture; it runs on its own thread,
     /// which also makes the picture a cover, for Edit playlist to show and send. Marked
     /// with the playlist it's for, so it never lands in another one's dialog.
     pub(super) fn pick_cover(&self, ctx: &egui::Context, playlist: String) {
-        let (slot, ctx) = (self.picked_cover.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let file = super::picking(|| rfd::FileDialog::new().set_title(crate::tr!("dialog-change-picture")).add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file());
-            if let Some(file) = file {
-                *slot.lock().unwrap() = Some((playlist, std::fs::read(file).map_err(Into::into).and_then(|b| crate::art::playlist_cover(&b))));
-                ctx.request_repaint();
-            }
-        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let (slot, ctx) = (self.picked_cover.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let file = super::picking(|| rfd::FileDialog::new().set_title(crate::tr!("dialog-change-picture")).add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file());
+                if let Some(file) = file {
+                    *slot.lock().unwrap() = Some((playlist, std::fs::read(file).map_err(Into::into).and_then(|b| crate::art::playlist_cover(&b))));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        let _ = (ctx, playlist);
     }
 
     pub(super) fn upload_files(&mut self, files: Vec<std::path::PathBuf>) {

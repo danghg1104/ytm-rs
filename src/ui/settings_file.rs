@@ -137,26 +137,36 @@ pub fn read(path: &std::path::Path) -> Result<BTreeMap<String, String>, Bad> {
 impl App {
     /// Settings › Advanced › Export: where to, picked on its own thread.
     pub(super) fn pick_settings_export(&self, ctx: &egui::Context) {
-        let (slot, ctx) = (self.settings_file.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new().set_title(crate::tr!("settings-export-settings-title")).set_file_name("ytm-rs settings.json").add_filter("JSON", &["json"]);
-            if let Some(path) = super::picking(|| dialog.save_file()) {
-                *slot.lock().unwrap() = Some(Picked::Export(path));
-                ctx.request_repaint();
-            }
-        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let (slot, ctx) = (self.settings_file.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let dialog = rfd::FileDialog::new().set_title(crate::tr!("settings-export-settings-title")).set_file_name("ytm-rs settings.json").add_filter("JSON", &["json"]);
+                if let Some(path) = super::picking(|| dialog.save_file()) {
+                    *slot.lock().unwrap() = Some(Picked::Export(path));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        let _ = ctx;
     }
 
     /// Settings › Advanced › Import: the file picked and read on its own thread.
     pub(super) fn pick_settings_import(&self, ctx: &egui::Context) {
-        let (slot, ctx) = (self.settings_file.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new().set_title(crate::tr!("settings-import-settings-title")).add_filter("JSON", &["json"]);
-            if let Some(path) = super::picking(|| dialog.pick_file()) {
-                *slot.lock().unwrap() = Some(Picked::Import(read(&path)));
-                ctx.request_repaint();
-            }
-        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let (slot, ctx) = (self.settings_file.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let dialog = rfd::FileDialog::new().set_title(crate::tr!("settings-import-settings-title")).add_filter("JSON", &["json"]);
+                if let Some(path) = super::picking(|| dialog.pick_file()) {
+                    *slot.lock().unwrap() = Some(Picked::Import(read(&path)));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        let _ = ctx;
     }
 
     /// Export to, or import from, the file a picker handed over. An import that's

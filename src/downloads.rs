@@ -124,10 +124,15 @@ static STATE: LazyLock<RwLock<State>> =
 
 /// Music\ytm-rs.
 pub fn default_folder() -> PathBuf {
-    let base = directories::UserDirs::new()
-        .and_then(|u| u.audio_dir().map(Path::to_path_buf).or_else(|| Some(u.home_dir().join("Music"))))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("ytm-rs")
+    #[cfg(target_os = "android")]
+    return crate::data_dir().join("downloads");
+    #[cfg(not(target_os = "android"))]
+    {
+        let base = directories::UserDirs::new()
+            .and_then(|u| u.audio_dir().map(Path::to_path_buf).or_else(|| Some(u.home_dir().join("Music"))))
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("ytm-rs")
+    }
 }
 
 /// What a downloaded file's lyrics tag holds.
@@ -441,13 +446,18 @@ fn retime_settled(video_id: &str, wait: impl FnOnce()) -> bool {
 
 /// Ask for a new folder (the system picker, on its own thread).
 pub fn pick_folder(ctx: &egui::Context) {
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        if let Some(dir) = crate::ui::picking(|| rfd::FileDialog::new().set_title(crate::tr!("settings-download-folder")).set_directory(folder()).pick_folder()) {
-            set_folder(dir);
-            ctx.request_repaint();
-        }
-    });
+    #[cfg(not(target_os = "android"))]
+    {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(dir) = crate::ui::picking(|| rfd::FileDialog::new().set_title(crate::tr!("settings-download-folder")).set_directory(folder()).pick_folder()) {
+                set_folder(dir);
+                ctx.request_repaint();
+            }
+        });
+    }
+    #[cfg(target_os = "android")]
+    let _ = ctx;
 }
 
 pub fn open_folder() {

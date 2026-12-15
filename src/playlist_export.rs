@@ -23,11 +23,17 @@ impl Format {
         };
         let name = crate::downloads::safe_name(title, 100);
         let name = if name.is_empty() { crate::tr!("transfer-playlist") } else { &name };
+        #[cfg(not(target_os = "android"))]
         let path = crate::ui::picking(|| rfd::FileDialog::new()
             .set_title(crate::tr!("dialog-export-playlist"))
             .add_filter(label, &[extension])
             .set_file_name(format!("{name}.{extension}"))
             .save_file());
+        #[cfg(target_os = "android")]
+        let path: Option<PathBuf> = {
+            let _ = (label, name);
+            None
+        };
         if let Some(path) = &path {
             // Validate the name from the picker so its overwrite confirmation stays valid.
             anyhow::ensure!(

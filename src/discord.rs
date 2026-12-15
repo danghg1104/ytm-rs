@@ -6,10 +6,14 @@
 //! (Discord rate-limits activity updates) and reconnects every 15 s while Discord is
 //! closed.
 
+#[cfg(not(target_os = "android"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "android"))]
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+#[cfg(not(target_os = "android"))]
 use discord_rich_presence::activity::{Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps};
+#[cfg(not(target_os = "android"))]
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::{Deserialize, Serialize};
 
@@ -358,23 +362,33 @@ impl Card {
 }
 
 pub struct Discord {
+    #[cfg(not(target_os = "android"))]
     tx: Sender<Option<Card>>,
 }
 
 impl Discord {
     pub fn spawn() -> Option<Self> {
-        let id = std::env::var("YTM_DISCORD_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_owned());
-        let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::Builder::new().name("discord".into()).spawn(move || run(&id, rx)).ok()?;
-        Some(Self { tx })
+        #[cfg(not(target_os = "android"))]
+        {
+            let id = std::env::var("YTM_DISCORD_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_owned());
+            let (tx, rx) = crossbeam_channel::unbounded();
+            std::thread::Builder::new().name("discord".into()).spawn(move || run(&id, rx)).ok()?;
+            return Some(Self { tx });
+        }
+        #[cfg(target_os = "android")]
+        None
     }
 
     /// `None` clears the status (paused / stopped).
     pub fn set(&self, card: Option<Card>) {
+        #[cfg(not(target_os = "android"))]
         let _ = self.tx.send(card);
+        #[cfg(target_os = "android")]
+        let _ = card;
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn run(id: &str, rx: Receiver<Option<Card>>) {
     let mut client: Option<DiscordIpcClient> = None;
     let mut want: Option<Card> = None;
@@ -440,6 +454,7 @@ fn run(id: &str, rx: Receiver<Option<Card>>) {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn activity(c: &Card) -> Activity<'_> {
     let mut a = Activity::new().activity_type(ActivityType::Listening).status_display_type(match c.status {
         Status::Name => StatusDisplayType::Name,

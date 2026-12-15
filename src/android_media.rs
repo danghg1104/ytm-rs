@@ -1,0 +1,279 @@
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use crossbeam_channel::Sender;
+use jni::JavaVM;
+use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::sys::{jint, jlong};
+
+use crate::ui::Repeat;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekDirection {
+    Forward,
+    Backward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaPosition(pub Duration);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopStatus {
+    None,
+    Track,
+    Playlist,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaControlEvent {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Stop,
+    Seek(SeekDirection),
+    SeekBy(SeekDirection, Duration),
+    SetPosition(MediaPosition),
+    SetVolume(f64),
+    Raise,
+    Quit,
+    SetShuffle(bool),
+    SetLoopStatus(LoopStatus),
+}
+
+struct JniState {
+    vm: JavaVM,
+    context: GlobalRef,
+    service_class: GlobalRef,
+}
+
+static JNI_STATE: OnceLock<JniState> = OnceLock::new();
+
+type EventSink = (Sender<MediaControlEvent>, Arc<dyn Fn() + Send + Sync>);
+static EVENT_SINK: OnceLock<Mutex<EventSink>> = OnceLock::new();
+
+pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
+    if JNI_STATE.get().is_some() {
+        return;
+    }
+    let Ok(vm) = (unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
+        log::warn!("android_media: failed to get JavaVM");
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        log::warn!("android_media: failed to attach JNI thread");
+        return;
+    };
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    if activity.is_null() {
+        return;
+    }
+    let Ok(context) = env.new_global_ref(&activity) else {
+        return;
+    };
+    let Ok(loader) = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[]) else {
+        return;
+    };
+    let Ok(loader_obj) = loader.l() else {
+        return;
+    };
+    let Ok(class_name) = env.new_string("com.grapedjuice.ytmrs.MediaPlaybackService") else {
+        return;
+    };
+    let Ok(cls) = env.call_method(
+        &loader_obj,
+        "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+        &[JValue::Object(&class_name)],
+    ) else {
+        log::warn!("android_media: MediaPlaybackService class not found");
+        return;
+    };
+    let Ok(cls_obj) = cls.l() else {
+        return;
+    };
+    let Ok(service_class) = env.new_global_ref(&cls_obj) else {
+        return;
+    };
+    let _ = JNI_STATE.set(JniState { vm, context, service_class });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_MediaPlaybackService_nativeOnMediaEvent(
+    _env: jni::JNIEnv<'_>,
+    _class: JClass<'_>,
+    code: jint,
+    arg: jlong,
+) {
+    let ev = match code {
+        1 => MediaControlEvent::Play,
+        2 => MediaControlEvent::Pause,
+        3 => MediaControlEvent::Toggle,
+        4 => MediaControlEvent::Next,
+        5 => MediaControlEvent::Previous,
+        6 => MediaControlEvent::Stop,
+        7 => MediaControlEvent::SetPosition(MediaPosition(Duration::from_millis(arg.max(0) as u64))),
+        _ => return,
+    };
+    if let Some(sink) = EVENT_SINK.get()
+        && let Ok(guard) = sink.lock()
+    {
+        let _ = guard.0.send(ev);
+        (guard.1)();
+    }
+}
+
+#[derive(Clone)]
+pub struct Direct;
+
+impl Direct {
+    pub fn new(_audio: crate::audio::AudioHandle) -> Self {
+        Self
+    }
+
+    pub fn set_open(&self, _open: bool) {}
+}
+
+pub struct Media {
+    enabled: bool,
+    title: String,
+    artist: String,
+    duration_ms: i64,
+    playing: bool,
+    last_pos_ms: i64,
+    dirty: bool,
+}
+
+impl Media {
+    pub fn new(
+        _hwnd: Option<*mut std::ffi::c_void>,
+        tx: Sender<MediaControlEvent>,
+        _direct: Direct,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        if let Some(existing) = EVENT_SINK.get() {
+            if let Ok(mut guard) = existing.lock() {
+                *guard = (tx, wake);
+            }
+        } else {
+            let _ = EVENT_SINK.set(Mutex::new((tx, wake)));
+        }
+        Self {
+            enabled: true,
+            title: String::new(),
+            artist: String::new(),
+            duration_ms: 0,
+            playing: false,
+            last_pos_ms: 0,
+            dirty: false,
+        }
+    }
+
+    pub fn set_enabled(&mut self, on: bool) {
+        self.enabled = on;
+    }
+
+    pub fn set_direct(&self, _open: bool) {}
+
+    pub fn set_track(&mut self, title: &str, artist: &str, _album: Option<&str>, _cover: Option<&str>, secs: Option<u32>) {
+        self.title = title.to_owned();
+        self.artist = artist.to_owned();
+        self.duration_ms = secs.map_or(0, |s| i64::from(s) * 1000);
+        self.dirty = true;
+        self.push_state();
+    }
+
+    pub fn set_cover(&mut self, _file: &str) {}
+
+    pub fn sync_length(&mut self, len: Option<Duration>) {
+        let ms = len.map_or(0, |d| d.as_millis() as i64);
+        if ms > 0 && ms != self.duration_ms {
+            self.duration_ms = ms;
+            self.dirty = true;
+            self.push_state();
+        }
+    }
+
+    pub fn start(&mut self, at: Duration) {
+        self.playing = true;
+        self.last_pos_ms = at.as_millis() as i64;
+        self.dirty = true;
+        self.push_state();
+    }
+
+    pub fn sync(&mut self, playing: bool, _loading: bool, pos: Duration) {
+        let pos_ms = pos.as_millis() as i64;
+        let jumped = (pos_ms - self.last_pos_ms).abs() > 1500;
+        if playing != self.playing || jumped || self.dirty {
+            self.playing = playing;
+            self.last_pos_ms = pos_ms;
+            self.push_state();
+        }
+    }
+
+    pub fn sync_volume(&mut self, _volume: f32) -> Option<Duration> {
+        None
+    }
+
+    pub fn sync_modes(&mut self, _shuffle: bool, _repeat: Repeat) {}
+    pub fn resend_shuffle(&mut self) {}
+    pub fn resend_repeat(&mut self) {}
+
+    fn push_state(&mut self) {
+        if !self.enabled || self.title.is_empty() {
+            return;
+        }
+        let Some(jni) = JNI_STATE.get() else {
+            return;
+        };
+        let Ok(mut env) = jni.vm.attach_current_thread() else {
+            return;
+        };
+        let Ok(jtitle) = env.new_string(&self.title) else {
+            return;
+        };
+        let Ok(jartist) = env.new_string(&self.artist) else {
+            return;
+        };
+        let cls: &JClass<'_> = jni.service_class.as_obj().into();
+        let res = env.call_static_method(
+            cls,
+            "updateState",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZJJ)V",
+            &[
+                JValue::Object(jni.context.as_obj()),
+                JValue::Object(&jtitle),
+                JValue::Object(&jartist),
+                JValue::Bool(u8::from(self.playing)),
+                JValue::Long(self.last_pos_ms),
+                JValue::Long(self.duration_ms),
+            ],
+        );
+        if let Err(e) = res {
+            log::warn!("android_media: updateState failed: {e}");
+        } else {
+            self.dirty = false;
+        }
+    }
+}
+
+pub fn repeat_from_os(status: LoopStatus) -> Repeat {
+    match status {
+        LoopStatus::None => Repeat::Off,
+        LoopStatus::Track => Repeat::One,
+        LoopStatus::Playlist => Repeat::All,
+    }
+}
+
+pub fn seek_target(ev: &MediaControlEvent, _pos: Duration, len: Duration) -> Option<Duration> {
+    match ev {
+        MediaControlEvent::SetPosition(MediaPosition(target)) => Some((*target).min(len)),
+        _ => None,
+    }
+}
+
+pub fn volume_from_os(v: f64) -> Option<f32> {
+    v.is_finite().then(|| v.clamp(0.0, 1.0) as f32)
+}

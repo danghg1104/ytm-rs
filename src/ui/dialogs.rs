@@ -494,19 +494,22 @@ impl App {
         }
         if import_clicked {
             d.import_error = None;
-            let (slot, ctx, song_ms) = (d.picked_import.clone(), ui.ctx().clone(), d.track_duration_ms);
-            std::thread::spawn(move || {
-                let path = super::picking(|| {
-                    rfd::FileDialog::new()
-                        .set_title(crate::tr!("dialog-lyrics-import"))
-                        .add_filter(crate::tr!("dialog-lyrics-file-filter"), &["lrc", "txt"])
-                        .pick_file()
+            #[cfg(not(target_os = "android"))]
+            {
+                let (slot, ctx, song_ms) = (d.picked_import.clone(), ui.ctx().clone(), d.track_duration_ms);
+                std::thread::spawn(move || {
+                    let path = super::picking(|| {
+                        rfd::FileDialog::new()
+                            .set_title(crate::tr!("dialog-lyrics-import"))
+                            .add_filter(crate::tr!("dialog-lyrics-file-filter"), &["lrc", "txt"])
+                            .pick_file()
+                    });
+                    if let Some(path) = path {
+                        *slot.lock().unwrap() = Some(import_lyrics(&path, song_ms));
+                        ctx.request_repaint();
+                    }
                 });
-                if let Some(path) = path {
-                    *slot.lock().unwrap() = Some(import_lyrics(&path, song_ms));
-                    ctx.request_repaint();
-                }
-            });
+            }
         }
         if let Some(picked) = d.picked_import.lock().unwrap().take() {
             match picked {

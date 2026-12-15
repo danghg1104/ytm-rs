@@ -270,6 +270,13 @@ fn has_runtime() -> bool {
 
 /// `cancel`: the stream isn't wanted any more, so a wait for it ends (`Cancelled`).
 pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (http, data_dir, cookie, video_id, format, cancel);
+        anyhow::bail!("yt-dlp fallback is not supported on Android");
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let bin = ensure(http, data_dir, BIN, REPO, ASSET, MAX_AGE).await?;
     // Signed in, yt-dlp can't get at the audio without solving YouTube's challenges: with
     // Node or Deno installed, or the Node fetched for it. Until that's here, QuickJS, at
@@ -326,6 +333,7 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
         s.size = len.filter(|&n| n > 0).ok_or_else(|| anyhow::anyhow!("unknown stream size"))?;
     }
     Ok(s)
+    }
 }
 
 // Cookie contents must be private from creation, even with a permissive umask.

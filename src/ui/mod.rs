@@ -17,7 +17,33 @@ mod suggested;
 mod dev;
 mod dialogs;
 mod find;
+#[cfg(not(target_os = "android"))]
 mod hotkeys;
+#[cfg(target_os = "android")]
+mod hotkeys {
+    use std::path::Path;
+
+    pub(super) struct State;
+
+    impl State {
+        pub(super) fn new(_data_dir: &Path) -> Self {
+            Self
+        }
+
+        pub(super) fn capturing(&self) -> bool {
+            false
+        }
+
+        pub(super) fn take_open_settings(&self, _ctx: &egui::Context) -> bool {
+            false
+        }
+    }
+
+    pub(super) fn poll(_app: &mut super::App, _ctx: &egui::Context, _frame: &eframe::Frame) {}
+    pub(super) fn capture_dialog(_app: &mut super::App, _ctx: &egui::Context) {}
+    pub(super) fn settings_rows(_app: &mut super::App, _ui: &mut egui::Ui, _cmds: &[crate::hotkeys::Cmd]) {}
+    pub(super) fn settings_section(_app: &mut super::App, _ui: &mut egui::Ui) {}
+}
 mod integrations;
 mod jam;
 mod karaoke;
@@ -63,7 +89,7 @@ use std::time::Duration;
 
 use crossbeam_channel::Receiver;
 use egui::{Color32, Ui};
-use souvlaki::MediaControlEvent;
+use crate::media::MediaControlEvent;
 
 use crate::audio::{AudioEvent, AudioHandle};
 use crate::backend::{ArtistPage, Backend, Explore, Library, Req, Resp, SearchResults};
