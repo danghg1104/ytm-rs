@@ -58,6 +58,8 @@ static EVENT_SINK: OnceLock<Mutex<EventSink>> = OnceLock::new();
 static IME_QUEUE: Mutex<Vec<egui::Event>> = Mutex::new(Vec::new());
 static WAS_WANTS_IME: AtomicBool = AtomicBool::new(false);
 static POINTER_UP: AtomicBool = AtomicBool::new(false);
+static BACK_PRESSED: AtomicBool = AtomicBool::new(false);
+static BACK_CAN_CONSUME: AtomicBool = AtomicBool::new(false);
 type LoginCallback = Box<dyn FnOnce(crate::login::Outcome) + Send>;
 static LOGIN_CB: Mutex<Option<LoginCallback>> = Mutex::new(None);
 
@@ -226,6 +228,27 @@ pub fn forget_login() {
     let _ = env.call_static_method(&cls, "forgetAll", "()V", &[]);
 }
 
+pub fn on_back() -> bool {
+    if BACK_CAN_CONSUME.load(Ordering::Relaxed) {
+        BACK_PRESSED.store(true, Ordering::Relaxed);
+        if let Some(sink) = EVENT_SINK.get()
+            && let Ok(guard) = sink.lock()
+        {
+            (guard.1)();
+        }
+        true
+    } else {
+        false
+    }
+}
+
+pub fn handle_back(app: &mut crate::ui::App, ctx: &egui::Context) {
+    if BACK_PRESSED.swap(false, Ordering::Relaxed) {
+        app.android_go_back(ctx);
+    }
+    BACK_CAN_CONSUME.store(app.android_can_go_back(), Ordering::Relaxed);
+}
+
 pub fn on_ime_key(key_code: jint) {
     let key = match key_code {
         1 => egui::Key::Backspace,
@@ -332,6 +355,8 @@ pub struct Media {
     enabled: bool,
     title: String,
     artist: String,
+    album: String,
+    cover: String,
     duration_ms: i64,
     playing: bool,
     last_pos_ms: i64,
@@ -357,6 +382,8 @@ impl Media {
             enabled: true,
             title: String::new(),
             artist: String::new(),
+            album: String::new(),
+            cover: String::new(),
             duration_ms: 0,
             playing: false,
             last_pos_ms: 0,
@@ -370,15 +397,23 @@ impl Media {
 
     pub fn set_direct(&self, _open: bool) {}
 
-    pub fn set_track(&mut self, title: &str, artist: &str, _album: Option<&str>, _cover: Option<&str>, secs: Option<u32>) {
+    pub fn set_track(&mut self, title: &str, artist: &str, album: Option<&str>, cover: Option<&str>, secs: Option<u32>) {
         self.title = title.to_owned();
         self.artist = artist.to_owned();
+        self.album = album.unwrap_or_default().to_owned();
+        self.cover = cover.unwrap_or_default().to_owned();
         self.duration_ms = secs.map_or(0, |s| i64::from(s) * 1000);
         self.dirty = true;
         self.push_state();
     }
 
-    pub fn set_cover(&mut self, _file: &str) {}
+    pub fn set_cover(&mut self, file: &str) {
+        if !file.is_empty() && file != self.cover {
+            self.cover = file.to_owned();
+            self.dirty = true;
+            self.push_state();
+        }
+    }
 
     pub fn sync_length(&mut self, len: Option<Duration>) {
         let ms = len.map_or(0, |d| d.as_millis() as i64);
@@ -430,6 +465,12 @@ impl Media {
         let Ok(jartist) = env.new_string(&self.artist) else {
             return;
         };
+        let Ok(jalbum) = env.new_string(&self.album) else {
+            return;
+        };
+        let Ok(jcover) = env.new_string(&self.cover) else {
+            return;
+        };
         let Ok(cls_obj) = env.new_local_ref(jni.service_class.as_obj()) else {
             return;
         };
@@ -437,11 +478,13 @@ impl Media {
         let res = env.call_static_method(
             &cls,
             "updateState",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZJJ)V",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJJ)V",
             &[
                 JValue::Object(jni.context.as_obj()),
                 JValue::Object(&jtitle),
                 JValue::Object(&jartist),
+                JValue::Object(&jalbum),
+                JValue::Object(&jcover),
                 JValue::Bool(u8::from(self.playing)),
                 JValue::Long(self.last_pos_ms),
                 JValue::Long(self.duration_ms),

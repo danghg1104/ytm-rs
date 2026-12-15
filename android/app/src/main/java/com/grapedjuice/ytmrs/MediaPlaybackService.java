@@ -5,9 +5,13 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -15,7 +19,16 @@ import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MediaPlaybackService extends Service {
     static {
@@ -24,6 +37,7 @@ public class MediaPlaybackService extends Service {
 
     private static final String CHANNEL_ID = "ytmrs_playback";
     private static final int NOTIFICATION_ID = 1001;
+    private static final long WAKELOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L;
 
     private static final String ACTION_PLAY_PAUSE = "com.grapedjuice.ytmrs.ACTION_PLAY_PAUSE";
     private static final String ACTION_NEXT = "com.grapedjuice.ytmrs.ACTION_NEXT";
@@ -43,18 +57,38 @@ public class MediaPlaybackService extends Service {
     private MediaSession mediaSession;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
+    private PowerManager.WakeLock wakeLock;
     private boolean pausedByFocusLoss = false;
+    private boolean noisyRegistered = false;
+    private boolean isForeground = false;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService artExecutor = Executors.newSingleThreadExecutor();
 
     private String currentTitle = "Dan Music";
     private String currentArtist = "";
+    private String currentAlbum = "";
+    private String currentCover = "";
+    private Bitmap currentCoverBitmap = null;
     private boolean currentPlaying = false;
     private long currentPosMs = 0;
     private long currentDurationMs = 0;
+
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) && currentPlaying) {
+                safeDispatch(EVENT_PAUSE, 0);
+            }
+        }
+    };
 
     public static void updateState(
             Context context,
             String title,
             String artist,
+            String album,
+            String cover,
             boolean playing,
             long posMs,
             long durationMs
@@ -62,6 +96,8 @@ public class MediaPlaybackService extends Service {
         Intent intent = new Intent(context, MediaPlaybackService.class);
         intent.putExtra("title", title != null ? title : "");
         intent.putExtra("artist", artist != null ? artist : "");
+        intent.putExtra("album", album != null ? album : "");
+        intent.putExtra("cover", cover != null ? cover : "");
         intent.putExtra("playing", playing);
         intent.putExtra("posMs", posMs);
         intent.putExtra("durationMs", durationMs);
@@ -69,7 +105,10 @@ public class MediaPlaybackService extends Service {
         if (playing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(intent);
         } else {
-            context.startService(intent);
+            try {
+                context.startService(intent);
+            } catch (IllegalStateException ignored) {
+            }
         }
     }
 
@@ -77,6 +116,20 @@ public class MediaPlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DanMusic:Playback");
+            wakeLock.setReferenceCounted(false);
+        }
+
+        IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(noisyReceiver, filter);
+        }
+        noisyRegistered = true;
 
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioManager != null) {
@@ -105,7 +158,7 @@ public class MediaPlaybackService extends Service {
                     .build();
         }
 
-        mediaSession = new MediaSession(this, "ytm-rs");
+        mediaSession = new MediaSession(this, "DanMusic");
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
@@ -155,35 +208,135 @@ public class MediaPlaybackService extends Service {
                 return START_STICKY;
             } else if (ACTION_STOP.equals(action)) {
                 safeDispatch(EVENT_STOP, 0);
+                releaseWakeLock();
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return START_NOT_STICKY;
             }
 
             if (intent.hasExtra("title")) {
-                currentTitle = intent.getStringExtra("title");
+                String title = intent.getStringExtra("title");
+                currentTitle = title != null ? title : "";
             }
             if (intent.hasExtra("artist")) {
-                currentArtist = intent.getStringExtra("artist");
+                String artist = intent.getStringExtra("artist");
+                currentArtist = artist != null ? artist : "";
+            }
+            if (intent.hasExtra("album")) {
+                String album = intent.getStringExtra("album");
+                currentAlbum = album != null ? album : "";
+            }
+            if (intent.hasExtra("cover")) {
+                String cover = intent.getStringExtra("cover");
+                String nextCover = cover != null ? cover : "";
+                if (!nextCover.equals(currentCover)) {
+                    currentCover = nextCover;
+                    currentCoverBitmap = null;
+                    if (!currentCover.isEmpty()) {
+                        fetchCoverAsync(currentCover);
+                    }
+                }
             }
             currentPlaying = intent.getBooleanExtra("playing", currentPlaying);
             currentPosMs = intent.getLongExtra("posMs", currentPosMs);
             currentDurationMs = intent.getLongExtra("durationMs", currentDurationMs);
         }
 
-        if (currentPlaying && audioManager != null && focusRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioManager.requestAudioFocus(focusRequest);
+        if (currentPlaying) {
+            acquireWakeLock();
+            if (audioManager != null && focusRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioManager.requestAudioFocus(focusRequest);
+            }
+        } else {
+            releaseWakeLock();
         }
 
         updateSession();
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        if (currentPlaying) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            isForeground = true;
         } else {
-            startForeground(NOTIFICATION_ID, notification);
+            if (isForeground) {
+                stopForeground(STOP_FOREGROUND_DETACH);
+                isForeground = false;
+            }
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.notify(NOTIFICATION_ID, notification);
+            }
         }
 
         return START_STICKY;
+    }
+
+    private void acquireWakeLock() {
+        if (wakeLock != null && !wakeLock.isHeld()) {
+            wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
+        }
+    }
+
+    private void releaseWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
+    }
+
+    private void fetchCoverAsync(String targetUrl) {
+        artExecutor.execute(() -> {
+            Bitmap bmp = loadBitmap(targetUrl);
+            if (bmp == null) {
+                return;
+            }
+            mainHandler.post(() -> {
+                if (!targetUrl.equals(currentCover) || mediaSession == null) {
+                    return;
+                }
+                currentCoverBitmap = bmp;
+                updateSession();
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                if (nm != null) {
+                    nm.notify(NOTIFICATION_ID, buildNotification());
+                }
+            });
+        });
+    }
+
+    private static Bitmap loadBitmap(String src) {
+        try {
+            Bitmap raw;
+            if (src.startsWith("http://") || src.startsWith("https://")) {
+                HttpURLConnection conn = (HttpURLConnection) new URL(src).openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.setInstanceFollowRedirects(true);
+                try (InputStream in = conn.getInputStream()) {
+                    raw = BitmapFactory.decodeStream(in);
+                } finally {
+                    conn.disconnect();
+                }
+            } else {
+                String path = src.startsWith("file://") ? src.substring(7) : src;
+                raw = BitmapFactory.decodeFile(path);
+            }
+            if (raw == null) {
+                return null;
+            }
+            int maxDim = 512;
+            int w = raw.getWidth();
+            int h = raw.getHeight();
+            if (w <= maxDim && h <= maxDim) {
+                return raw;
+            }
+            float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+            return Bitmap.createScaledBitmap(raw, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private void updateSession() {
@@ -193,8 +346,14 @@ public class MediaPlaybackService extends Service {
         MediaMetadata.Builder meta = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle.isEmpty() ? "Dan Music" : currentTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist);
+        if (!currentAlbum.isEmpty()) {
+            meta.putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum);
+        }
         if (currentDurationMs > 0) {
             meta.putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
+        }
+        if (currentCoverBitmap != null) {
+            meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, currentCoverBitmap);
         }
         mediaSession.setMetadata(meta.build());
 
@@ -217,6 +376,7 @@ public class MediaPlaybackService extends Service {
         PendingIntent prevIntent = serviceIntent(ACTION_PREV, 1);
         PendingIntent toggleIntent = serviceIntent(ACTION_PLAY_PAUSE, 2);
         PendingIntent nextIntent = serviceIntent(ACTION_NEXT, 3);
+        PendingIntent stopIntent = serviceIntent(ACTION_STOP, 4);
 
         Intent launchIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
         PendingIntent contentIntent = launchIntent != null
@@ -235,6 +395,7 @@ public class MediaPlaybackService extends Service {
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setOngoing(currentPlaying)
                 .setOnlyAlertOnce(true)
+                .setDeleteIntent(stopIntent)
                 .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous, "Previous", prevIntent).build())
                 .addAction(new Notification.Action.Builder(toggleIcon, toggleLabel, toggleIntent).build())
                 .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next, "Next", nextIntent).build())
@@ -242,6 +403,9 @@ public class MediaPlaybackService extends Service {
                         .setMediaSession(mediaSession.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2));
 
+        if (currentCoverBitmap != null) {
+            builder.setLargeIcon(currentCoverBitmap);
+        }
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent);
         }
@@ -261,7 +425,7 @@ public class MediaPlaybackService extends Service {
                     "Playback",
                     NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("YouTube Music playback controls");
+            channel.setDescription("Dan Music playback controls");
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
@@ -278,6 +442,17 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        releaseWakeLock();
+        if (noisyRegistered) {
+            try {
+                unregisterReceiver(noisyReceiver);
+            } catch (IllegalArgumentException ignored) {
+            }
+            noisyRegistered = false;
+        }
+        mainHandler.removeCallbacksAndMessages(null);
+        artExecutor.shutdownNow();
+        isForeground = false;
         if (audioManager != null && focusRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioManager.abandonAudioFocusRequest(focusRequest);
         }

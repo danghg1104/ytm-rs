@@ -1921,6 +1921,32 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_can_go_back(&self) -> bool {
+        self.fullscreen
+            || self.np_open
+            || self.settings_open
+            || self.search_all_shown().is_some()
+            || !self.back.is_empty()
+            || self.page != Page::Home
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_go_back(&mut self, ctx: &egui::Context) {
+        if self.fullscreen
+            || self.np_open
+            || self.settings_open
+            || self.search_all_shown().is_some()
+            || !self.back.is_empty()
+        {
+            self.nav_back(ctx);
+        } else if self.page != Page::Home {
+            self.page = Page::Home;
+            self.forward.clear();
+            self.page_loaded();
+        }
+    }
+
     /// Reload the current page's data in place: no page transition, the page stays as
     /// it is until the new data arrives. Unlike a visit, it also reloads a list kept from
     /// the last few minutes and the search already shown.
@@ -2456,6 +2482,8 @@ impl eframe::App for App {
         self.sync_look();
         #[cfg(target_os = "android")]
         crate::media::sync_soft_input(ctx);
+        #[cfg(target_os = "android")]
+        crate::media::handle_back(self, ctx);
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();

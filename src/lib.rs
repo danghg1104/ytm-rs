@@ -333,6 +333,15 @@ pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeKey(
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnBack(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+) -> jni::sys::jboolean {
+    u8::from(media::on_back())
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_grapedjuice_ytmrs_LoginActivity_nativeOnLoginDone(
     env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,

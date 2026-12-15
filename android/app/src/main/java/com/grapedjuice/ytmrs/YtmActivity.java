@@ -1,8 +1,10 @@
 package com.grapedjuice.ytmrs;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.NativeActivity;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +23,7 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.window.OnBackInvokedDispatcher;
 
 public class YtmActivity extends NativeActivity {
     static {
@@ -34,6 +37,7 @@ public class YtmActivity extends NativeActivity {
 
     private static native void nativeOnImeText(String text);
     private static native void nativeOnImeKey(int keyCode);
+    private static native boolean nativeOnBack();
 
     private EditText bridgeView;
     private boolean suppressWatcher = false;
@@ -165,6 +169,33 @@ public class YtmActivity extends NativeActivity {
         });
 
         addContentView(bridgeView, new ViewGroup.LayoutParams(1, 1));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+            }
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    this::handleBackAction
+            );
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        handleBackAction();
+    }
+
+    private void handleBackAction() {
+        boolean handled = false;
+        try {
+            handled = nativeOnBack();
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+        if (!handled) {
+            moveTaskToBack(true);
+        }
     }
 
     @Override
