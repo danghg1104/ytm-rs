@@ -233,10 +233,10 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
             super::shell::overlay_light(&painter, rect, o, app.accent_color());
         }
     }
-    if themed && app.ambient_light && app.shown_video().is_some() {
+    if themed && app.ambient_light && !crate::media::is_power_save() && app.shown_video().is_some() {
         paint_glow(app, ui, rect, clip);
     }
-    if app.visualizer && app.playing() && app.shown_video().is_none() {
+    if app.visualizer && !crate::media::is_power_save() && app.playing() && app.shown_video().is_none() {
         visualizer(app, &painter, rect);
         // The bars change every ~21 ms: 30 fps, like the animated layer, without drawing
         // Now playing at the screen's full rate.
@@ -2065,7 +2065,7 @@ impl CoverClip {
 /// The animated cover's latest frame, and how far it has faded in. Keeps the clip in step
 /// with the song.
 fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::model::Track, px: u32, now: f64) -> Option<(egui::TextureHandle, f32)> {
-    if !app.animated_covers {
+    if !app.animated_covers || crate::media::is_power_save() || (app.mobile_data_saver && crate::media::is_metered()) {
         app.drop_cover_clip(now);
         return None;
     }
@@ -2137,9 +2137,10 @@ pub(super) fn set_video_quality(app: &mut App, height: u32) {
         return;
     }
     app.video_quality = height;
+    let max_height = app.effective_video_quality();
     if let Some((id, player)) = &mut app.video {
         *player = None;
-        app.backend.request(crate::backend::Req::VideoStream { video_id: id.clone(), max_height: height });
+        app.backend.request(crate::backend::Req::VideoStream { video_id: id.clone(), max_height });
     }
 }
 
@@ -2155,7 +2156,7 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
         app.video_frame = None;
         app.video_content = None;
         app.glow = None;
-        app.backend.request(crate::backend::Req::VideoStream { video_id: track.id.clone(), max_height: app.video_quality });
+        app.backend.request(crate::backend::Req::VideoStream { video_id: track.id.clone(), max_height: app.effective_video_quality() });
     }
     // On its way at another quality: the last picture stays up meanwhile.
     let Some(player) = app.video.as_ref()?.1.as_ref() else { return app.video_frame.clone() };

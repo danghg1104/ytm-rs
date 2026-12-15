@@ -420,6 +420,14 @@ pub fn volume_from_os(v: f64) -> Option<f32> {
     v.is_finite().then(|| v.clamp(0.0, 1.0) as f32)
 }
 
+pub fn is_metered() -> bool {
+    false
+}
+
+pub fn is_power_save() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

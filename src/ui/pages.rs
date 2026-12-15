@@ -3281,9 +3281,17 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, tr!("settings-high-quality-audio"), Some(tr!("settings-high-quality-audio-desc")), |ui| {
             if toggle(ui, &mut app.high_quality, tr!("settings-high-quality-audio")).changed() {
-                app.backend.set_high_quality(app.high_quality);
+                app.sync_quality_policy();
             }
         });
+        if cfg!(target_os = "android") {
+            divider(ui);
+            setting_row(ui, tr!("settings-mobile-data-saver"), Some(tr!("settings-mobile-data-saver-desc")), |ui| {
+                if toggle(ui, &mut app.mobile_data_saver, tr!("settings-mobile-data-saver")).changed() {
+                    app.sync_quality_policy();
+                }
+            });
+        }
         divider(ui);
         stereo_settings(app, ui);
         divider(ui);
@@ -3385,6 +3393,8 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                 if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
                     crate::downloads::open_folder();
                 }
+            } else if crate::downloads::has_any() && pill(ui, tr!("settings-export-music"), Some(icon::FOLDER_OPEN), false).clicked() {
+                crate::downloads::export_all();
             }
         });
         divider(ui);

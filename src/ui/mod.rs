@@ -798,6 +798,8 @@ pub struct App {
     /// Music keeps the screen on and unlocked too, not only a video.
     keep_screen_on: bool,
     high_quality: bool,
+    mobile_data_saver: bool,
+    last_effective_hq: bool,
     backup_stream: bool,
     /// Settings › Playback › Find speakers on your network, which network speakers need.
     local_network: bool,
@@ -1315,7 +1317,10 @@ impl App {
         let logged_in = backend.is_logged_in();
         saved::reset(logged_in);
         // Before any request: a song started at launch (dev hooks) must see this setting.
-        backend.set_high_quality(get("high_quality").is_none_or(|v| v == "1"));
+        let high_quality = get("high_quality").is_none_or(|v| v == "1");
+        let mobile_data_saver = get("mobile_data_saver").map_or(cfg!(target_os = "android"), |v| v == "1");
+        let last_effective_hq = effective_high_quality(high_quality, mobile_data_saver, crate::media::is_metered());
+        backend.set_high_quality(last_effective_hq);
         let backup_stream = get("backup_stream").is_some_and(|v| v == "1");
         backend.set_backup_stream(backup_stream);
         let hide_explicit = get("hide_explicit").is_some_and(|v| v == "1");
@@ -1490,7 +1495,9 @@ impl App {
             pause_fade: get("pause_fade").is_none_or(|v| v == "1"),
             skip_silence: get("skip_silence").is_some_and(|v| v == "1"),
             keep_screen_on: get("keep_screen_on").is_some_and(|v| v == "1"),
-            high_quality: get("high_quality").is_none_or(|v| v == "1"),
+            high_quality,
+            mobile_data_saver,
+            last_effective_hq,
             backup_stream,
             local_network: get("local_network").is_some_and(|v| v == "1"),
             backup_prompt: BackupPrompt::default(),
@@ -2492,6 +2499,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.sync_quality_policy();
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();
@@ -3294,6 +3302,7 @@ impl App {
         storage.set_string("resume_on_open", b(self.resume_on_open));
         storage.set_string("keep_screen_on", b(self.keep_screen_on));
         storage.set_string("high_quality", b(self.high_quality));
+        storage.set_string("mobile_data_saver", b(self.mobile_data_saver));
         storage.set_string("backup_stream", b(self.backup_stream));
         storage.set_string("local_network", b(self.local_network));
         storage.set_string("play_songs", b(self.play_songs));
@@ -4198,10 +4207,63 @@ fn bar_layer_state(ctx: &egui::Context, layer: egui::LayerId, rect: egui::Rect) 
     ctx.memory_mut(|m| m.areas_mut().set_state(layer, egui::AreaState { pivot_pos: Some(rect.min), size: Some(rect.size()), interactable: true, ..Default::default() }));
 }
 
+pub(super) fn effective_high_quality(pref: bool, data_saver: bool, metered: bool) -> bool {
+    pref && !(data_saver && metered)
+}
+
+pub(super) fn effective_video_quality(pref: u32, data_saver: bool, metered: bool, power_save: bool) -> u32 {
+    if (data_saver && metered) || power_save {
+        pref.min(360)
+    } else {
+        pref
+    }
+}
+
+pub(super) fn allow_prefetch(data_saver: bool, metered: bool, downloaded: bool) -> bool {
+    !(data_saver && metered) || downloaded
+}
+
+pub(super) fn effective_video_on(setting: bool, choice: Option<bool>, data_saver: bool, metered: bool) -> bool {
+    choice.unwrap_or(setting && !(data_saver && metered))
+}
+
+impl App {
+    pub(super) fn effective_video_quality(&self) -> u32 {
+        effective_video_quality(self.video_quality, self.mobile_data_saver, crate::media::is_metered(), crate::media::is_power_save())
+    }
+
+    pub(super) fn sync_quality_policy(&mut self) {
+        let want = effective_high_quality(self.high_quality, self.mobile_data_saver, crate::media::is_metered());
+        if want != self.last_effective_hq {
+            self.last_effective_hq = want;
+            self.backend.set_high_quality(want);
+        }
+    }
+}
+
 #[cfg(test)]
 mod pin_tests {
-    use super::{distinct_pins, pinned};
+    use super::{allow_prefetch, distinct_pins, effective_high_quality, effective_video_on, effective_video_quality, pinned};
     use crate::destination::Destination;
+
+    #[test]
+    fn network_and_power_adaptation_policy() {
+        assert!(effective_high_quality(true, true, false));
+        assert!(!effective_high_quality(true, true, true));
+        assert!(effective_high_quality(true, false, true));
+
+        assert_eq!(effective_video_quality(1080, true, false, false), 1080);
+        assert_eq!(effective_video_quality(1080, true, true, false), 360);
+        assert_eq!(effective_video_quality(720, false, false, true), 360);
+        assert_eq!(effective_video_quality(240, true, true, true), 240);
+
+        assert!(allow_prefetch(true, false, false));
+        assert!(!allow_prefetch(true, true, false));
+        assert!(allow_prefetch(true, true, true));
+
+        assert!(!effective_video_on(true, None, true, true));
+        assert!(effective_video_on(true, Some(true), true, true));
+    }
 
     #[test]
     fn the_same_card_saved_in_both_pins_keeps_only_the_first() {

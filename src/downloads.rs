@@ -510,7 +510,28 @@ pub fn show_file(path: &Path) {
         }
     }
     #[cfg(target_os = "android")]
-    let _ = path;
+    crate::media::export_audio(path);
+}
+
+pub fn has_any() -> bool {
+    !STATE.read().unwrap().index.is_empty()
+}
+
+pub fn export_all() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        let files: Vec<PathBuf> = {
+            let st = STATE.read().unwrap();
+            st.index.values().map(|e| e.path.clone()).filter(|p| p.is_file()).collect()
+        };
+        let n = files.len();
+        if n > 0 {
+            crate::media::export_all_audio(&files);
+        }
+        return n;
+    }
+    #[cfg(not(target_os = "android"))]
+    0
 }
 
 /// Show an album's or playlist's downloads (`tracks`: its songs, when known): its own

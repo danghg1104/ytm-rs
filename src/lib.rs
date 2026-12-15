@@ -375,6 +375,27 @@ pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnSaveDone(
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnDeepLink(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    url: jni::objects::JString<'_>,
+) {
+    media::on_deep_link(env, url);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnEnvironmentState(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    metered: jni::sys::jboolean,
+    power_save: jni::sys::jboolean,
+) {
+    media::on_environment_state(metered != 0, power_save != 0);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_grapedjuice_ytmrs_LoginActivity_nativeOnLoginDone(
     env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,

@@ -238,7 +238,8 @@ impl App {
     /// The current track as its song version, following the switch's choice for this play
     /// before the setting.
     fn song_of_current(&self, t: &Track) -> Option<Track> {
-        as_song_version(self.play_songs, self.show_video, self.video_choice(), t.music_video, self.jam.active()).then(|| t.clone())
+        let setting = self.show_video && !(self.mobile_data_saver && crate::media::is_metered());
+        as_song_version(self.play_songs, setting, self.video_choice(), t.music_video, self.jam.active()).then(|| t.clone())
     }
 
     /// The Song/Video switch's choice for the current track, if one was picked this play.
@@ -253,7 +254,7 @@ impl App {
     /// Whether the current play shows video rather than its song: the switch's choice for
     /// it, or the setting.
     fn video_on(&self) -> bool {
-        video_on(self.show_video, self.video_choice())
+        super::effective_video_on(self.show_video, self.video_choice(), self.mobile_data_saver, crate::media::is_metered())
     }
 
     pub(super) fn playing(&self) -> bool {
@@ -1266,6 +1267,7 @@ impl App {
     /// Fetch whatever plays after the current track so skipping is instant.
     pub(super) fn prefetch_next(&self) {
         if let Some(t) = self.queue.upcoming()
+            && super::allow_prefetch(self.mobile_data_saver, crate::media::is_metered(), crate::downloads::path(&t.id).is_some())
             && self.staged.as_ref().is_none_or(|s| s.track.id != t.id)
         {
             self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(t) });

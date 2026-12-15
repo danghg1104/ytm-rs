@@ -1614,7 +1614,8 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
     }
     match crate::downloads::file_for(t) {
         Some(path) => {
-            if menu_action(ui, Some(icon::FOLDER_OPEN), crate::tr!("widget-show-in-folder")) {
+            let export_label = if cfg!(target_os = "android") { crate::tr!("settings-export-music") } else { crate::tr!("widget-show-in-folder") };
+            if menu_action(ui, Some(icon::FOLDER_OPEN), export_label) {
                 crate::downloads::show_file(&path);
             }
             // A music video's row finds its song version's file, which is kept under the song's id.
@@ -1687,7 +1688,8 @@ pub fn song_action_icons(ui: &mut Ui, t: &Track, liked: bool, acts: &mut Vec<Act
         }
         match crate::downloads::file_for(t) {
             Some(path) => {
-                if icon(ui, icon::FOLDER_OPEN, crate::tr!("widget-show-in-folder")) {
+                let export_label = if cfg!(target_os = "android") { crate::tr!("settings-export-music") } else { crate::tr!("widget-show-in-folder") };
+                if icon(ui, icon::FOLDER_OPEN, export_label) {
                     crate::downloads::show_file(&path);
                 }
             }

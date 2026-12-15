@@ -65,6 +65,8 @@ static POINTER_UP: AtomicBool = AtomicBool::new(false);
 static BACK_PRESSED: AtomicBool = AtomicBool::new(false);
 static BACK_CAN_CONSUME: AtomicBool = AtomicBool::new(false);
 static IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
+static NET_METERED: AtomicBool = AtomicBool::new(false);
+static POWER_SAVE: AtomicBool = AtomicBool::new(false);
 type LoginCallback = Box<dyn FnOnce(crate::login::Outcome) + Send>;
 static LOGIN_CB: Mutex<Option<LoginCallback>> = Mutex::new(None);
 type PickCallback = Box<dyn FnOnce(Vec<PathBuf>) + Send>;
@@ -405,14 +407,113 @@ pub fn save_document(kind: jint, mime: &str, file_name: &str, src_path: &Path) -
     .is_ok()
 }
 
-pub fn on_save_done(mut env: jni::JNIEnv<'_>, _kind: jint, ok: jni::sys::jboolean, label: JString<'_>) {
+pub fn on_save_done(mut env: jni::JNIEnv<'_>, kind: jint, ok: jni::sys::jboolean, label: JString<'_>) {
     if ok != 0 {
         let name: String = env.get_string(&label).map(Into::into).unwrap_or_default();
         if let Ok(mut slot) = SAVE_STATUS.lock() {
             *slot = Some(Ok(name));
         }
         wake_ui();
+    } else if kind >= 2 {
+        if let Ok(mut slot) = SAVE_STATUS.lock() {
+            *slot = Some(Err("Không thể xuất nhạc ra Music/Dan Music".to_owned()));
+        }
+        wake_ui();
     }
+}
+
+pub fn mime_for_audio(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("m4a" | "mp4") => "audio/mp4",
+        Some("opus" | "ogg") => "audio/ogg",
+        Some("webm") => "audio/webm",
+        Some("mp3") => "audio/mpeg",
+        Some("flac") => "audio/flac",
+        _ => "audio/*",
+    }
+}
+
+pub fn encode_export_batch(paths: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let clean_name = name.replace(['\t', '\r', '\n'], " ");
+        let clean_path = path.to_string_lossy().replace(['\t', '\r', '\n'], "");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(mime_for_audio(path));
+        out.push('\t');
+        out.push_str(&clean_name);
+        out.push('\t');
+        out.push_str(&clean_path);
+    }
+    out
+}
+
+pub fn export_audio(path: &Path) {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else { return };
+    let Some(jni) = JNI_STATE.get() else { return };
+    let Ok(mut env) = jni.vm.attach_current_thread() else { return };
+    let Ok(jmime) = env.new_string(mime_for_audio(path)) else { return };
+    let Ok(jname) = env.new_string(file_name) else { return };
+    let Ok(jsrc) = env.new_string(path.to_string_lossy().as_ref()) else { return };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else { return };
+    let cls = JClass::from(cls_obj);
+    let _ = env.call_static_method(
+        &cls,
+        "exportAudio",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        &[
+            JValue::Object(jni.context.as_obj()),
+            JValue::Object(&jmime),
+            JValue::Object(&jname),
+            JValue::Object(&jsrc),
+        ],
+    );
+}
+
+pub fn export_all_audio(paths: &[PathBuf]) {
+    let spec = encode_export_batch(paths);
+    if spec.is_empty() {
+        return;
+    }
+    let Some(jni) = JNI_STATE.get() else { return };
+    let Ok(mut env) = jni.vm.attach_current_thread() else { return };
+    let Ok(jspec) = env.new_string(spec) else { return };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else { return };
+    let cls = JClass::from(cls_obj);
+    let _ = env.call_static_method(
+        &cls,
+        "exportAllAudio",
+        "(Landroid/app/Activity;Ljava/lang/String;)V",
+        &[JValue::Object(jni.context.as_obj()), JValue::Object(&jspec)],
+    );
+}
+
+pub fn on_deep_link(mut env: jni::JNIEnv<'_>, url: JString<'_>) {
+    let raw: String = env.get_string(&url).map(Into::into).unwrap_or_default();
+    if let Some(link) = crate::link::parse(raw.trim()) {
+        crate::deeplink::push(link);
+        wake_ui();
+    }
+}
+
+pub fn on_environment_state(metered: bool, power_save: bool) {
+    let prev_m = NET_METERED.swap(metered, Ordering::Relaxed);
+    let prev_p = POWER_SAVE.swap(power_save, Ordering::Relaxed);
+    if prev_m != metered || prev_p != power_save {
+        log::info!("android_env: metered={metered} power_save={power_save}");
+        wake_ui();
+    }
+}
+
+pub fn is_metered() -> bool {
+    NET_METERED.load(Ordering::Relaxed)
+}
+
+pub fn is_power_save() -> bool {
+    POWER_SAVE.load(Ordering::Relaxed)
 }
 
 pub fn take_save_status() -> Option<Result<String, String>> {
@@ -774,7 +875,9 @@ pub fn volume_from_os(v: f64) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::soft_input_action;
+    use std::path::{Path, PathBuf};
+
+    use super::{encode_export_batch, is_metered, is_power_save, mime_for_audio, on_environment_state, soft_input_action};
 
     #[test]
     fn soft_input_action_resets_only_on_open_focus_switch_or_clear() {
@@ -784,5 +887,25 @@ mod tests {
         assert_eq!(soft_input_action(true, true, true, true, false), Some((true, true)));
         assert_eq!(soft_input_action(true, true, false, false, false), None);
         assert_eq!(soft_input_action(false, true, false, true, false), Some((false, false)));
+    }
+
+    #[test]
+    fn audio_export_mime_and_batch_encoding() {
+        assert_eq!(mime_for_audio(Path::new("/tmp/a.m4a")), "audio/mp4");
+        assert_eq!(mime_for_audio(Path::new("/tmp/a.opus")), "audio/ogg");
+        assert_eq!(mime_for_audio(Path::new("/tmp/a.webm")), "audio/webm");
+        let batch = encode_export_batch(&[PathBuf::from("/dl/Song One.m4a"), PathBuf::from("/dl/Two.opus")]);
+        assert_eq!(batch, "audio/mp4\tSong One.m4a\t/dl/Song One.m4a\naudio/ogg\tTwo.opus\t/dl/Two.opus");
+    }
+
+    #[test]
+    fn environment_state_tracks_metered_and_power_save() {
+        on_environment_state(true, false);
+        assert!(is_metered());
+        assert!(!is_power_save());
+        on_environment_state(false, true);
+        assert!(!is_metered());
+        assert!(is_power_save());
+        on_environment_state(false, false);
     }
 }

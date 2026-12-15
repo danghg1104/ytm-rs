@@ -3,15 +3,25 @@ package com.grapedjuice.ytmrs;
 import android.Manifest;
 import android.app.Activity;
 import android.app.NativeActivity;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.drawable.ColorDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -65,11 +75,18 @@ public class YtmActivity extends NativeActivity {
     private static native boolean nativeOnBack();
     private static native void nativeOnFilesPicked(int kind, String joinedPaths);
     private static native void nativeOnSaveDone(int kind, boolean ok, String label);
+    private static native void nativeOnDeepLink(String url);
+    private static native void nativeOnEnvironmentState(boolean metered, boolean powerSave);
 
     private EditText bridgeView;
     private boolean suppressWatcher = false;
     private String prevText = "";
     private int lastImeBottom = -1;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private BroadcastReceiver powerSaveReceiver;
+    private static final int EXPORT_WRITTEN = 0;
+    private static final int EXPORT_EXISTS = 1;
+    private static final int EXPORT_FAILED = 2;
     private static volatile int pendingPickKind = 0;
     private static volatile int pendingSaveKind = 0;
     private static volatile String pendingSavePath = null;
@@ -227,6 +244,121 @@ public class YtmActivity extends NativeActivity {
                     this::handleBackAction
             );
         }
+
+        handleDeepLinkIntent(getIntent());
+        registerEnvironmentObservers();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLinkIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        pushEnvironmentState();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (networkCallback != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    cm.unregisterNetworkCallback(networkCallback);
+                }
+            } catch (Exception ignored) {
+            }
+            networkCallback = null;
+        }
+        if (powerSaveReceiver != null) {
+            try {
+                unregisterReceiver(powerSaveReceiver);
+            } catch (Exception ignored) {
+            }
+            powerSaveReceiver = null;
+        }
+        super.onDestroy();
+    }
+
+    private void handleDeepLinkIntent(Intent intent) {
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return;
+        }
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            String url = intent.getDataString();
+            if (url != null && !url.isEmpty()) {
+                safeDeepLink(url);
+                intent.setData(null);
+            }
+        }
+    }
+
+    private void registerEnvironmentObservers() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                networkCallback = new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        pushEnvironmentState();
+                    }
+
+                    @Override
+                    public void onLost(Network network) {
+                        pushEnvironmentState();
+                    }
+
+                    @Override
+                    public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                        pushEnvironmentState();
+                    }
+                };
+                cm.registerDefaultNetworkCallback(networkCallback);
+            }
+        } catch (Exception e) {
+            Log.w("YtmEnv", "NetworkCallback registration failed", e);
+        }
+        try {
+            powerSaveReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    pushEnvironmentState();
+                }
+            };
+            IntentFilter filter = new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(powerSaveReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(powerSaveReceiver, filter);
+            }
+        } catch (Exception e) {
+            Log.w("YtmEnv", "PowerSave receiver registration failed", e);
+        }
+        pushEnvironmentState();
+    }
+
+    private void pushEnvironmentState() {
+        boolean metered = false;
+        boolean powerSave = false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                metered = cm.isActiveNetworkMetered();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                powerSave = pm.isPowerSaveMode();
+            }
+        } catch (Exception ignored) {
+        }
+        safeEnvironmentState(metered, powerSave);
     }
 
     @SuppressWarnings("deprecation")
@@ -422,6 +554,128 @@ public class YtmActivity extends NativeActivity {
         });
     }
 
+    public static void exportAudio(Activity activity, String mime, String fileName, String srcPath) {
+        if (activity == null || fileName == null || fileName.isEmpty() || srcPath == null || srcPath.isEmpty()) {
+            safeSaveDone(2, false, "");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            new Thread(() -> {
+                int outcome = writeMediaStoreAudio(activity.getContentResolver(), mime, fileName, srcPath);
+                boolean ok = outcome != EXPORT_FAILED;
+                safeSaveDone(2, ok, ok ? ("Music/Dan Music/" + fileName) : "");
+            }).start();
+            return;
+        }
+        // Pre-Android 10 fallback: copy to cache first so REQ_SAVE_DOC deleting the source leaves offline file intact.
+        new Thread(() -> {
+            File src = new File(srcPath);
+            String safeName = fileName.replaceAll("[\\r\\n/\\\\:]", "_");
+            File tmp = new File(activity.getCacheDir(), "export_" + System.currentTimeMillis() + "_" + safeName);
+            try (InputStream in = new FileInputStream(src);
+                 OutputStream os = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                }
+                os.flush();
+                saveDocument(activity, 2, mime, fileName, tmp.getAbsolutePath());
+            } catch (Exception ignored) {
+                tmp.delete();
+                safeSaveDone(2, false, "");
+            }
+        }).start();
+    }
+
+    public static void exportAllAudio(Activity activity, String batchSpec) {
+        if (activity == null || batchSpec == null || batchSpec.isEmpty()) {
+            safeSaveDone(3, false, "");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            safeSaveDone(3, false, "");
+            return;
+        }
+        new Thread(() -> {
+            String[] lines = batchSpec.split("\n");
+            int total = 0;
+            int done = 0;
+            ContentResolver resolver = activity.getContentResolver();
+            for (String line : lines) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                String[] parts = line.split("\t", 3);
+                if (parts.length < 3) {
+                    continue;
+                }
+                total++;
+                int outcome = writeMediaStoreAudio(resolver, parts[0], parts[1], parts[2]);
+                if (outcome != EXPORT_FAILED) {
+                    done++;
+                }
+            }
+            boolean ok = total > 0 && done > 0;
+            safeSaveDone(3, ok, ok ? ("Music/Dan Music (" + done + "/" + total + ")") : "");
+        }).start();
+    }
+
+    private static int writeMediaStoreAudio(ContentResolver resolver, String mime, String fileName, String srcPath) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return EXPORT_FAILED;
+        }
+        String relPath = Environment.DIRECTORY_MUSIC + "/Dan Music";
+        try (Cursor c = resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.MediaColumns._ID},
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                new String[]{fileName, relPath + "%"},
+                null)) {
+            if (c != null && c.moveToFirst()) {
+                return EXPORT_EXISTS;
+            }
+        } catch (Exception ignored) {
+        }
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime != null && !mime.isEmpty() ? mime : "audio/*");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri item = null;
+        try {
+            item = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
+        } catch (Exception e) {
+            Log.w("YtmExport", "MediaStore insert failed", e);
+        }
+        if (item == null) {
+            return EXPORT_FAILED;
+        }
+        boolean ok = false;
+        try (InputStream in = new FileInputStream(srcPath);
+             OutputStream os = resolver.openOutputStream(item)) {
+            if (os != null) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                }
+                os.flush();
+                ok = true;
+            }
+        } catch (Exception e) {
+            Log.w("YtmExport", "MediaStore write failed", e);
+        }
+        if (ok) {
+            ContentValues ready = new ContentValues();
+            ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(item, ready, null, null);
+            return EXPORT_WRITTEN;
+        }
+        resolver.delete(item, null, null);
+        return EXPORT_FAILED;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -558,6 +812,20 @@ public class YtmActivity extends NativeActivity {
     private static void safeSaveDone(int kind, boolean ok, String label) {
         try {
             nativeOnSaveDone(kind, ok, label != null ? label : "");
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private static void safeDeepLink(String url) {
+        try {
+            nativeOnDeepLink(url != null ? url : "");
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private static void safeEnvironmentState(boolean metered, boolean powerSave) {
+        try {
+            nativeOnEnvironmentState(metered, powerSave);
         } catch (UnsatisfiedLinkError ignored) {
         }
     }

@@ -176,7 +176,7 @@ pub fn background_clock(app: &mut App, now: f64) {
     app.layer_time += elapsed * app.bg_speed as f64;
     let b = &app.look().background;
     let animated = matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0;
-    if app.anim_bg && animated && app.playing() {
+    if app.anim_bg && animated && app.playing() && !crate::media::is_power_save() {
         // `audioSpeedMultiplier`: louder music moves it faster.
         let boost = if app.reactive_bg { 1.0 + app.audio.status.level().min(1.0) * b.audio_speed } else { 1.0 };
         app.bg_time += dt * (b.speed * app.bg_speed) as f64 * boost as f64;
@@ -197,8 +197,9 @@ pub fn browse_moves(app: &App) -> bool {
     }
     // As `background_clock` and `background` move it.
     let b = &look.background;
-    let drifts = app.anim_bg && matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0 && app.bg_speed > 0.0;
-    drifts || (app.reactive_bg && b.reactive > 0.0)
+    let save = crate::media::is_power_save();
+    let drifts = app.anim_bg && !save && matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0 && app.bg_speed > 0.0;
+    drifts || (app.reactive_bg && !save && b.reactive > 0.0)
 }
 
 /// The background's flat colour, under its art and gradients.
