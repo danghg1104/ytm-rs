@@ -3027,14 +3027,6 @@ impl eframe::App for App {
                     shell::queue_resize_handle(self, &ctx, panel.response.rect, room);
                 }
             }
-            if ime_bottom > bottom_bars {
-                egui::Panel::bottom("ime_pad")
-                    .resizable(false)
-                    .exact_size(ime_bottom - bottom_bars)
-                    .frame(egui::Frame::NONE)
-                    .show_separator_line(false)
-                    .show(ui, |_| {});
-            }
             let sheet = app_style.sheet.map_or((Color32::TRANSPARENT, 0), |[a, r]| (theme::glass(a), r as u8));
             let central_margin = if mobile_portrait {
                 egui::Margin { left: 12, right: 12, top: titlebar::top_margin(10, 42.0), bottom: 0 }

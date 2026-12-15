@@ -17,6 +17,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -60,6 +61,7 @@ public class YtmActivity extends NativeActivity {
     private EditText bridgeView;
     private boolean suppressWatcher = false;
     private String prevText = "";
+    private int lastImeBottom = -1;
     private static volatile int pendingPickKind = 0;
     private static volatile int pendingSaveKind = 0;
     private static volatile String pendingSavePath = null;
@@ -198,7 +200,11 @@ public class YtmActivity extends NativeActivity {
             } else {
                 imeBottom = Math.max(0, insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
             }
-            safeImeHeight(imeBottom);
+            if (imeBottom != lastImeBottom) {
+                lastImeBottom = imeBottom;
+                Log.i("YtmIme", "insets imeBottom=" + imeBottom);
+                safeImeHeight(imeBottom);
+            }
             return v.onApplyWindowInsets(insets);
         });
 
@@ -297,6 +303,7 @@ public class YtmActivity extends NativeActivity {
             if (imm == null) {
                 return;
             }
+            Log.i("YtmIme", "setSoftInput show=" + show + " clear=" + clearBuffer);
             if (show) {
                 if (clearBuffer) {
                     ytm.suppressWatcher = true;
@@ -316,7 +323,6 @@ public class YtmActivity extends NativeActivity {
                 imm.hideSoftInputFromWindow(ytm.bridgeView.getWindowToken(), 0);
                 ytm.enableImmersiveFullscreen();
             }
-            ytm.getWindow().getDecorView().requestApplyInsets();
         });
     }
 

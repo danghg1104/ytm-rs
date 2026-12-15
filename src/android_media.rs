@@ -478,8 +478,10 @@ pub fn sync_soft_input(ctx: &egui::Context) {
     let tapped = POINTER_UP.swap(false, Ordering::Relaxed);
 
     if (wants && !prev) || (wants && tapped) {
+        log::info!("ime: show wants={wants} prev={prev} tapped={tapped}");
         call_set_soft_input(true, !prev);
     } else if !wants && prev {
+        log::info!("ime: hide wants={wants} prev={prev} ime_px={}", IME_BOTTOM_PX.load(Ordering::Relaxed));
         call_set_soft_input(false, false);
     }
 }
