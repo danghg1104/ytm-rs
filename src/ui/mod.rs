@@ -2454,6 +2454,8 @@ impl eframe::App for App {
             self.request_liked(false);
         }
         self.sync_look();
+        #[cfg(target_os = "android")]
+        crate::media::sync_soft_input(ctx);
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();
@@ -3074,6 +3076,8 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(target_os = "android")]
+        crate::media::drain_ime_events(raw);
         self.zoom = ctx.zoom_factor();
         dev::dev_script(ctx, raw);
         if self.focus_mini_active

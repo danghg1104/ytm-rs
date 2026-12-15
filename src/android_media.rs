@@ -1,9 +1,10 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use jni::JavaVM;
-use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong};
 
 use crate::ui::Repeat;
@@ -46,12 +47,16 @@ struct JniState {
     vm: JavaVM,
     context: GlobalRef,
     service_class: GlobalRef,
+    activity_class: GlobalRef,
 }
 
 static JNI_STATE: OnceLock<JniState> = OnceLock::new();
 
 type EventSink = (Sender<MediaControlEvent>, Arc<dyn Fn() + Send + Sync>);
 static EVENT_SINK: OnceLock<Mutex<EventSink>> = OnceLock::new();
+static IME_QUEUE: Mutex<Vec<egui::Event>> = Mutex::new(Vec::new());
+static WAS_WANTS_IME: AtomicBool = AtomicBool::new(false);
+static POINTER_UP: AtomicBool = AtomicBool::new(false);
 
 pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
     if JNI_STATE.get().is_some() {
@@ -61,7 +66,7 @@ pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
         log::warn!("android_media: failed to get JavaVM");
         return;
     };
-    let (context, service_class) = {
+    let (context, service_class, activity_class) = {
         let Ok(mut env) = vm.attach_current_thread() else {
             log::warn!("android_media: failed to attach JNI thread");
             return;
@@ -71,6 +76,12 @@ pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
             return;
         }
         let Ok(context) = env.new_global_ref(&activity) else {
+            return;
+        };
+        let Ok(act_cls) = env.get_object_class(&activity) else {
+            return;
+        };
+        let Ok(activity_class) = env.new_global_ref(&act_cls) else {
             return;
         };
         let Ok(loader) = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[]) else {
@@ -97,9 +108,137 @@ pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
         let Ok(service_class) = env.new_global_ref(&cls_obj) else {
             return;
         };
-        (context, service_class)
+        (context, service_class, activity_class)
     };
-    let _ = JNI_STATE.set(JniState { vm, context, service_class });
+    let _ = JNI_STATE.set(JniState { vm, context, service_class, activity_class });
+}
+
+fn push_ime_event(ev: egui::Event) {
+    if let Ok(mut q) = IME_QUEUE.lock() {
+        q.push(ev);
+    }
+    if let Some(sink) = EVENT_SINK.get()
+        && let Ok(guard) = sink.lock()
+    {
+        (guard.1)();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImePreedit(
+    mut env: jni::JNIEnv<'_>,
+    _class: JClass<'_>,
+    text: JString<'_>,
+) {
+    if let Ok(s) = env.get_string(&text) {
+        let text: String = s.into();
+        push_ime_event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text,
+            active_range_chars: None,
+        }));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeCommit(
+    mut env: jni::JNIEnv<'_>,
+    _class: JClass<'_>,
+    text: JString<'_>,
+) {
+    if let Ok(s) = env.get_string(&text) {
+        let text: String = s.into();
+        push_ime_event(egui::Event::Ime(egui::ImeEvent::Commit(text)));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeDelete(
+    _env: jni::JNIEnv<'_>,
+    _class: JClass<'_>,
+    before_chars: jint,
+    after_chars: jint,
+) {
+    push_ime_event(egui::Event::Ime(egui::ImeEvent::DeleteSurrounding {
+        before_chars: before_chars.max(0) as usize,
+        after_chars: after_chars.max(0) as usize,
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeKey(
+    _env: jni::JNIEnv<'_>,
+    _class: JClass<'_>,
+    key_code: jint,
+) {
+    let key = match key_code {
+        1 => egui::Key::Backspace,
+        2 => egui::Key::Enter,
+        3 => egui::Key::Tab,
+        4 => egui::Key::Escape,
+        _ => return,
+    };
+    push_ime_event(egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    push_ime_event(egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+}
+
+pub fn drain_ime_events(raw: &mut egui::RawInput) {
+    if raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) {
+        POINTER_UP.store(true, Ordering::Relaxed);
+    }
+    if let Ok(mut q) = IME_QUEUE.lock()
+        && !q.is_empty()
+    {
+        raw.events.append(&mut *q);
+    }
+}
+
+pub fn sync_soft_input(ctx: &egui::Context) {
+    let wants = ctx.egui_wants_keyboard_input();
+    let prev = WAS_WANTS_IME.swap(wants, Ordering::Relaxed);
+    let tapped = POINTER_UP.swap(false, Ordering::Relaxed);
+
+    if (wants && !prev) || (wants && tapped) {
+        if !prev {
+            push_ime_event(egui::Event::Ime(egui::ImeEvent::Enabled));
+        }
+        call_set_soft_input(true);
+    } else if !wants && prev {
+        push_ime_event(egui::Event::Ime(egui::ImeEvent::Disabled));
+        call_set_soft_input(false);
+    }
+}
+
+fn call_set_soft_input(show: bool) {
+    let Some(jni) = JNI_STATE.get() else {
+        return;
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else {
+        return;
+    };
+    let cls = JClass::from(cls_obj);
+    if let Err(e) = env.call_static_method(
+        &cls,
+        "setSoftInput",
+        "(Landroid/app/Activity;Z)V",
+        &[JValue::Object(jni.context.as_obj()), JValue::Bool(u8::from(show))],
+    ) {
+        log::warn!("android_media: setSoftInput failed: {e}");
+    }
 }
 
 #[unsafe(no_mangle)]
