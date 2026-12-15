@@ -168,8 +168,8 @@ mod turnstile {
 
     pub const FLAG: &str = "--turnstile";
 
-    pub fn obtain(_profile: PathBuf) -> Result<String, String> {
-        Err("Turnstile verification is not supported on Android".into())
+    pub fn obtain(_profile: PathBuf) -> anyhow::Result<String> {
+        anyhow::bail!("Turnstile verification is not supported on Android")
     }
 }
 mod ui;
