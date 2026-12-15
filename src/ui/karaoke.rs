@@ -683,47 +683,59 @@ fn line_synced_parts(l: &Line) -> Vec<Part> {
     line_synced_parts_with(l, LINE_SYNC_DELAY)
 }
 
-/// Words of a line with no word timing, `delay` seconds apart (on Android, swept across the line's duration).
-fn line_synced_parts_with(l: &Line, delay: f64) -> Vec<Part> {
-    let mut out = Vec::new();
+fn word_chunks(text: &str) -> Vec<(String, bool)> {
     let mut chunks: Vec<(String, bool)> = Vec::new();
-    for c in l.text.chars() {
+    for c in text.chars() {
         let ws = c.is_whitespace();
         match chunks.last_mut() {
             Some((s, w)) if *w == ws => s.push(c),
             _ => chunks.push((c.to_string(), ws)),
         }
     }
+    chunks
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+fn sweep_line_parts(l: &Line) -> Vec<Part> {
+    let chunks = word_chunks(&l.text);
+    let total_chars: usize = chunks.iter().filter(|(_, ws)| !ws).map(|(s, _)| s.chars().count().max(1)).sum();
+    let word_count = chunks.iter().filter(|(_, ws)| !ws).count();
+    let span_ms = if l.dur > 0 && word_count > 0 {
+        ((l.dur as f64) * 0.88).min(word_count as f64 * 650.0)
+    } else {
+        word_count as f64 * 260.0
+    };
+    let mut out = Vec::with_capacity(chunks.len());
+    let mut cursor = 0usize;
+    for (text, ws) in chunks {
+        if ws || total_chars == 0 {
+            let off = if total_chars == 0 { 0.0 } else { span_ms * (cursor as f64 / total_chars as f64) };
+            out.push(Part { start: l.start + off.round() as i32, dur: 0, text, bg: false });
+        } else {
+            let n = text.chars().count().max(1);
+            let s_off = span_ms * (cursor as f64 / total_chars as f64);
+            cursor += n;
+            let e_off = span_ms * (cursor as f64 / total_chars as f64);
+            let start = l.start + s_off.round() as i32;
+            let end = l.start + e_off.round() as i32;
+            out.push(Part { start, dur: (end - start).max(1), text, bg: false });
+        }
+    }
+    out
+}
+
+/// Words of a line with no word timing, `delay` seconds apart (on Android, swept across the line's duration).
+fn line_synced_parts_with(l: &Line, delay: f64) -> Vec<Part> {
     #[cfg(target_os = "android")]
     {
         let _ = delay;
-        let total_chars: usize = chunks.iter().filter(|(_, ws)| !ws).map(|(s, _)| s.chars().count().max(1)).sum();
-        let word_count = chunks.iter().filter(|(_, ws)| !ws).count();
-        let span_ms = if l.dur > 0 && word_count > 0 {
-            ((l.dur as f64) * 0.88).min(word_count as f64 * 650.0)
-        } else {
-            word_count as f64 * 260.0
-        };
-        let mut cursor = 0.0_f64;
-        for (text, ws) in chunks {
-            if ws || total_chars == 0 {
-                let start = l.start + cursor.round() as i32;
-                out.push(Part { start, dur: 0, text, bg: false });
-            } else {
-                let chars = text.chars().count().max(1) as f64;
-                let w_ms = (span_ms * (chars / total_chars as f64)).max(160.0);
-                let start = l.start + cursor.round() as i32;
-                let dur = w_ms.round() as i32;
-                out.push(Part { start, dur, text, bg: false });
-                cursor += w_ms;
-            }
-        }
-        return out;
+        sweep_line_parts(l)
     }
     #[cfg(not(target_os = "android"))]
     {
+        let mut out = Vec::new();
         let mut word = 0;
-        for (text, ws) in chunks {
+        for (text, ws) in word_chunks(&l.text) {
             let start = l.start + (word as f64 * delay * 1000.0) as i32;
             out.push(Part { start, dur: 0, text, bg: false });
             if !ws {
@@ -4649,6 +4661,23 @@ mod tests {
         let words: Vec<_> = p.iter().filter(|p| !p.text.trim().is_empty()).collect();
         assert_eq!(words[1].start, 2050);
         assert_eq!(words[2].start, 2100);
+    }
+
+    #[test]
+    fn sweep_line_parts_never_exceeds_line_duration() {
+        let fast = Line { start: 1000, dur: 1200, text: "a b c d e f g h i j".into(), ..Default::default() };
+        let fast_words: Vec<_> = sweep_line_parts(&fast).into_iter().filter(|p| !p.text.trim().is_empty()).collect();
+        assert_eq!(fast_words.len(), 10);
+        for w in fast_words.windows(2) {
+            assert!(w[0].start + w[0].dur <= w[1].start + 1);
+        }
+        let last = fast_words.last().unwrap();
+        assert!(last.start + last.dur <= fast.start + fast.dur);
+
+        let sparse = Line { start: 5000, dur: 10_000, text: "mot hai ba".into(), ..Default::default() };
+        let sparse_words: Vec<_> = sweep_line_parts(&sparse).into_iter().filter(|p| !p.text.trim().is_empty()).collect();
+        let last_sparse = sparse_words.last().unwrap();
+        assert!(last_sparse.start + last_sparse.dur <= sparse.start + 3 * 650);
     }
 
     #[test]

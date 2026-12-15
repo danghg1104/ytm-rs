@@ -1393,9 +1393,10 @@ impl Output {
         // (rodio asks for ~50 ms), plus the shared-mode device period (~10 ms) and the
         // limiter's lookahead.
         let rate = sink.config().sample_rate().get().max(1);
+        // Oboe/AAudio returns BufferSize::Default even with ~80-120 ms total Android output pipeline buffering.
         let buffer_ms = match sink.config().buffer_size() {
             rodio::cpal::BufferSize::Fixed(n) => *n as u64 * 1000 / rate as u64,
-            rodio::cpal::BufferSize::Default => 0,
+            rodio::cpal::BufferSize::Default => if cfg!(target_os = "android") { 90 } else { 0 },
         };
         status.latency_ms.store((buffer_ms + 10) as u32 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
         status.cast_clock.store(false, Ordering::Relaxed);
