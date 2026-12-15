@@ -3077,7 +3077,27 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         #[cfg(target_os = "android")]
-        crate::media::drain_ime_events(raw);
+        {
+            crate::media::drain_ime_events(raw);
+            let current_zoom = ctx.zoom_factor();
+            let native_ppp = raw
+                .viewports
+                .get(&egui::ViewportId::ROOT)
+                .and_then(|v| v.native_pixels_per_point)
+                .unwrap_or_else(|| ctx.pixels_per_point() / current_zoom.max(0.1));
+            if let Some(rect) = raw.screen_rect {
+                let phys_w = rect.width() * ctx.pixels_per_point();
+                let unzoomed_w = phys_w / native_ppp.max(0.5);
+                let target_zoom = if unzoomed_w < 700.0 {
+                    (unzoomed_w / 700.0).clamp(0.52, 1.0)
+                } else {
+                    1.0
+                };
+                if (current_zoom - target_zoom).abs() > 0.01 {
+                    ctx.set_zoom_factor(target_zoom);
+                }
+            }
+        }
         self.zoom = ctx.zoom_factor();
         dev::dev_script(ctx, raw);
         if self.focus_mini_active
@@ -3190,6 +3210,9 @@ impl App {
     fn save_to(&mut self, storage: &mut dyn eframe::Storage) {
         // Where eframe reads it back from, before it sizes the window: the saved size is
         // in points at this zoom. Everything else in egui's memory starts fresh.
+        #[cfg(target_os = "android")]
+        storage.set_string("egui", "(options:(zoom_factor:1.0))".to_owned());
+        #[cfg(not(target_os = "android"))]
         storage.set_string("egui", format!("(options:(zoom_factor:{:?}))", self.zoom));
         if std::env::var_os("YTM_MUTE").is_none() {
             storage.set_string("volume", self.audio.own_volume().to_string());

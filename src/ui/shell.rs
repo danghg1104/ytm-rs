@@ -1240,7 +1240,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         // Room for the account button, and the window buttons when they're over this row;
         // in a narrow window the box gives way rather than run under them.
         let reserve = if in_notch { 0.0 } else { 50.0 } + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0);
-        let narrowest = if super::titlebar::custom() { 120.0 } else { 240.0 };
+        let narrowest = if super::titlebar::custom() || cfg!(target_os = "android") { 120.0 } else { 240.0 };
         let sl = &app.look().app.search_look;
         let (lead, width) = search_box_layout(
             ui.max_rect().x_range(),

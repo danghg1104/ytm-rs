@@ -3,6 +3,9 @@ package com.grapedjuice.ytmrs;
 import android.app.Activity;
 import android.app.NativeActivity;
 import android.content.Context;
+import android.graphics.Insets;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -11,6 +14,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -32,8 +36,34 @@ public class YtmActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setBackgroundDrawable(new ColorDrawable(0xFF0C0C0C));
+        View content = findViewById(android.R.id.content);
+        if (content != null) {
+            content.setOnApplyWindowInsetsListener((v, insets) -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Insets bars = insets.getInsets(
+                            WindowInsets.Type.systemBars()
+                                    | WindowInsets.Type.displayCutout()
+                                    | WindowInsets.Type.ime()
+                    );
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    return WindowInsets.CONSUMED;
+                } else {
+                    v.setPadding(
+                            insets.getSystemWindowInsetLeft(),
+                            insets.getSystemWindowInsetTop(),
+                            insets.getSystemWindowInsetRight(),
+                            insets.getSystemWindowInsetBottom()
+                    );
+                    return insets.consumeSystemWindowInsets();
+                }
+            });
+        }
         bridgeView = new InputBridgeView(this);
         addContentView(bridgeView, new ViewGroup.LayoutParams(1, 1));
+        if (content != null) {
+            content.requestApplyInsets();
+        }
     }
 
     public static void setSoftInput(Activity activity, boolean show) {
