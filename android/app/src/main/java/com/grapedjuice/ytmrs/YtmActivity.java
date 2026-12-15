@@ -13,6 +13,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -37,7 +39,13 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.KeyStore;
 import java.util.ArrayList;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 public class YtmActivity extends NativeActivity {
     static {
@@ -65,6 +73,8 @@ public class YtmActivity extends NativeActivity {
     private static volatile int pendingPickKind = 0;
     private static volatile int pendingSaveKind = 0;
     private static volatile String pendingSavePath = null;
+    private static final String VAULT_KEY_ALIAS = "ytm_vault_aes_v1";
+    private static final Object VAULT_LOCK = new Object();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -549,6 +559,68 @@ public class YtmActivity extends NativeActivity {
         try {
             nativeOnSaveDone(kind, ok, label != null ? label : "");
         } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private static SecretKey getOrCreateVaultKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(VAULT_KEY_ALIAS)) {
+            java.security.Key key = ks.getKey(VAULT_KEY_ALIAS, null);
+            if (key instanceof SecretKey) {
+                return (SecretKey) key;
+            }
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(
+                VAULT_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return kg.generateKey();
+    }
+
+    public static byte[] sealSecret(byte[] plain) {
+        if (plain == null) {
+            return null;
+        }
+        synchronized (VAULT_LOCK) {
+            try {
+                SecretKey key = getOrCreateVaultKey();
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.ENCRYPT_MODE, key);
+                byte[] iv = cipher.getIV();
+                byte[] ct = cipher.doFinal(plain);
+                if (iv == null || iv.length != 12) {
+                    return null;
+                }
+                byte[] out = new byte[12 + ct.length];
+                System.arraycopy(iv, 0, out, 0, 12);
+                System.arraycopy(ct, 0, out, 12, ct.length);
+                return out;
+            } catch (Exception e) {
+                Log.w("YtmVault", "sealSecret failed", e);
+                return null;
+            }
+        }
+    }
+
+    public static byte[] unsealSecret(byte[] blob) {
+        if (blob == null || blob.length <= 12) {
+            return null;
+        }
+        synchronized (VAULT_LOCK) {
+            try {
+                SecretKey key = getOrCreateVaultKey();
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, blob, 0, 12));
+                return cipher.doFinal(blob, 12, blob.length - 12);
+            } catch (Exception e) {
+                Log.w("YtmVault", "unsealSecret failed", e);
+                return null;
+            }
         }
     }
 }

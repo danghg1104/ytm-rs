@@ -9,6 +9,9 @@
 //! from their latest GitHub release and must match the SHA-256 its API gives. The signed-in session is passed as a Netscape cookies file that exists
 //! only for the duration of the call.
 
+//! Signed-in `/player` helper: desktop falls back to yt-dlp when needed; Android bails cleanly.
+#![cfg_attr(target_os = "android", allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -273,7 +276,7 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
     #[cfg(target_os = "android")]
     {
         let _ = (http, data_dir, cookie, video_id, format, cancel);
-        anyhow::bail!("yt-dlp fallback is not supported on Android");
+        anyhow::bail!("yt-dlp fallback is unavailable on Android");
     }
     #[cfg(not(target_os = "android"))]
     {

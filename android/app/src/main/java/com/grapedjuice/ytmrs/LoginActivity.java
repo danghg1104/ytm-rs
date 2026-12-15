@@ -3,11 +3,15 @@ package com.grapedjuice.ytmrs;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.window.OnBackInvokedDispatcher;
 
 public class LoginActivity extends Activity {
     static {
@@ -56,6 +60,11 @@ public class LoginActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setSupportMultipleWindows(false);
+        String ua = settings.getUserAgentString();
+        if (ua != null && ua.contains("; wv)")) {
+            settings.setUserAgentString(ua.replace("; wv)", ")"));
+        }
 
         final String startUrl = SITE_SPOTIFY.equals(site)
                 ? "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
@@ -66,40 +75,111 @@ public class LoginActivity extends Activity {
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request != null ? request.getUrl() : null;
+                if (uri == null) {
+                    return false;
+                }
+                String scheme = uri.getScheme();
+                if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 checkCookies(url, homeUrl);
             }
         });
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    this::handleBackNavigation
+            );
+        }
+
         webView.loadUrl(startUrl);
     }
 
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        handleBackNavigation();
+    }
+
+    private void handleBackNavigation() {
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            finish();
+        }
+    }
+
+    private static boolean isPostLoginYouTubeUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        Uri uri = Uri.parse(url);
+        String host = uri.getHost();
+        if (host == null) {
+            return false;
+        }
+        return "music.youtube.com".equalsIgnoreCase(host)
+                || "www.youtube.com".equalsIgnoreCase(host)
+                || "m.youtube.com".equalsIgnoreCase(host);
+    }
+
     private void checkCookies(String url, String homeUrl) {
-        if (finished || url == null || !url.startsWith(homeUrl)) {
+        if (finished || url == null) {
             return;
         }
         CookieManager cm = CookieManager.getInstance();
         cm.flush();
-        String cookies = cm.getCookie(homeUrl);
-        if (cookies == null) {
-            return;
-        }
         if (SITE_SPOTIFY.equals(site)) {
+            if (!url.startsWith(homeUrl)) {
+                return;
+            }
+            String cookies = cm.getCookie(homeUrl);
+            if (cookies == null) {
+                return;
+            }
             String spDc = extractCookie(cookies, "sp_dc");
-            if (spDc != null && !spDc.isEmpty()) {
+            if (spDc != null && !spDc.trim().isEmpty()) {
                 complete(true, spDc);
             }
-        } else {
-            String ytCookies = cm.getCookie("https://www.youtube.com/");
-            String combined = cookies;
-            if (ytCookies != null && !ytCookies.isEmpty() && !ytCookies.equals(cookies)) {
-                combined = cookies + "; " + ytCookies;
-            }
-            if (extractCookie(combined, "SAPISID") != null) {
-                complete(true, combined);
-            }
+            return;
         }
+
+        if (!isPostLoginYouTubeUrl(url)) {
+            return;
+        }
+        String musicCookies = cm.getCookie("https://music.youtube.com/");
+        String ytCookies = cm.getCookie("https://www.youtube.com/");
+        String combined = combineCookies(musicCookies, ytCookies);
+        if (combined.isEmpty()) {
+            return;
+        }
+        if (hasNonEmptyCookie(combined, "SAPISID") || hasNonEmptyCookie(combined, "__Secure-1PAPISID")) {
+            complete(true, combined);
+        }
+    }
+
+    private static String combineCookies(String primary, String secondary) {
+        if (primary == null || primary.isEmpty()) {
+            return secondary != null ? secondary : "";
+        }
+        if (secondary == null || secondary.isEmpty() || secondary.equals(primary)) {
+            return primary;
+        }
+        return primary + "; " + secondary;
+    }
+
+    private static boolean hasNonEmptyCookie(String header, String name) {
+        String val = extractCookie(header, name);
+        return val != null && !val.trim().isEmpty();
     }
 
     private static String extractCookie(String header, String name) {

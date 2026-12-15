@@ -108,17 +108,45 @@ mod store {
 mod file {
     use std::path::{Path, PathBuf};
 
+    #[cfg(any(target_os = "android", test))]
+    const ANDROID_MAGIC: &[u8] = b"YTMKV1\0";
+
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn pack_android_sealed(payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(ANDROID_MAGIC.len() + payload.len());
+        out.extend_from_slice(ANDROID_MAGIC);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn unpack_android_sealed(stored: &[u8]) -> Option<&[u8]> {
+        stored.strip_prefix(ANDROID_MAGIC)
+    }
+
     /// What the file holds. Its mode keeps other users out where files have one; on
-    /// Windows they don't, so there it's encrypted to the signed-in Windows user, as the
-    /// Credential Manager's entries are: another account or another PC can't read it.
-    #[cfg(not(windows))]
+    /// Windows it's DPAPI-encrypted and on Android it's encrypted with Android Keystore.
+    #[cfg(not(any(windows, target_os = "android")))]
     fn seal(secret: &[u8]) -> anyhow::Result<Vec<u8>> {
         Ok(secret.to_vec())
     }
 
-    #[cfg(not(windows))]
-    fn unseal(sealed: Vec<u8>) -> anyhow::Result<Vec<u8>> {
-        Ok(sealed)
+    #[cfg(not(any(windows, target_os = "android")))]
+    fn unseal(sealed: Vec<u8>) -> anyhow::Result<(Vec<u8>, bool)> {
+        Ok((sealed, false))
+    }
+
+    #[cfg(target_os = "android")]
+    fn seal(secret: &[u8]) -> anyhow::Result<Vec<u8>> {
+        Ok(pack_android_sealed(&crate::media::seal_secret(secret)?))
+    }
+
+    #[cfg(target_os = "android")]
+    fn unseal(sealed: Vec<u8>) -> anyhow::Result<(Vec<u8>, bool)> {
+        match unpack_android_sealed(&sealed) {
+            Some(payload) => Ok((crate::media::unseal_secret(payload)?, false)),
+            None => Ok((sealed, true)),
+        }
     }
 
     #[cfg(windows)]
@@ -127,8 +155,8 @@ mod file {
     }
 
     #[cfg(windows)]
-    fn unseal(sealed: Vec<u8>) -> anyhow::Result<Vec<u8>> {
-        protect(&sealed, false)
+    fn unseal(sealed: Vec<u8>) -> anyhow::Result<(Vec<u8>, bool)> {
+        Ok((protect(&sealed, false)?, false))
     }
 
     /// Encrypt (or decrypt) with the Windows user's own key. Never asks anything.
@@ -163,7 +191,13 @@ mod file {
 
     pub fn get(key: &str, dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
         match std::fs::read(path(key, dir)) {
-            Ok(b) => Ok(Some(unseal(b)?)),
+            Ok(b) => {
+                let (plain, legacy) = unseal(b)?;
+                if legacy && let Err(e) = set(key, dir, &plain) {
+                    log::warn!("vault: couldn't migrate secret to encrypted storage: {e:#}");
+                }
+                Ok(Some(plain))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -481,5 +515,16 @@ mod unix_tests {
         assert!(matches!(part(1).get_secret(), Err(keyring::Error::NoEntry)), "old second part left");
         super::store::delete(key).unwrap();
         assert!(super::store::get(key).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod android_framing_tests {
+    #[test]
+    fn android_sealed_magic_round_trips_and_leaves_legacy_plaintext_identifiable() {
+        let payload = b"\x01\x02iv-and-ciphertext";
+        let packed = super::file::pack_android_sealed(payload);
+        assert_eq!(super::file::unpack_android_sealed(&packed), Some(payload.as_slice()));
+        assert_eq!(super::file::unpack_android_sealed(b"SAPISID=legacy_plaintext"), None);
     }
 }

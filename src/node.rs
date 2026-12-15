@@ -7,6 +7,8 @@
 //! the data folder. Looked at again monthly for a newer LTS. While it downloads (30-40
 //! MB), songs play with QuickJS as before.
 
+#![cfg_attr(target_os = "android", allow(dead_code))]
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

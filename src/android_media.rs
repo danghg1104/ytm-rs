@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use jni::JavaVM;
-use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong};
 
 use crate::ui::Repeat;
@@ -417,6 +417,31 @@ pub fn on_save_done(mut env: jni::JNIEnv<'_>, _kind: jint, ok: jni::sys::jboolea
 
 pub fn take_save_status() -> Option<Result<String, String>> {
     SAVE_STATUS.lock().ok().and_then(|mut s| s.take())
+}
+
+fn call_vault_transform(method: &str, input: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let jni = JNI_STATE.get().ok_or_else(|| anyhow::anyhow!("Android activity unavailable"))?;
+    let mut env = jni.vm.attach_current_thread().map_err(|e| anyhow::anyhow!("JNI attach failed: {e}"))?;
+    let jinput = env.byte_array_from_slice(input).map_err(|e| anyhow::anyhow!("JNI byte array alloc failed: {e}"))?;
+    let jinput_obj = JObject::from(jinput);
+    let cls_obj = env.new_local_ref(jni.activity_class.as_obj()).map_err(|e| anyhow::anyhow!("JNI class ref failed: {e}"))?;
+    let cls = JClass::from(cls_obj);
+    let res = env
+        .call_static_method(&cls, method, "([B)[B", &[JValue::Object(&jinput_obj)])
+        .map_err(|e| anyhow::anyhow!("{method} failed: {e}"))?
+        .l()
+        .map_err(|e| anyhow::anyhow!("{method} return invalid: {e}"))?;
+    anyhow::ensure!(!res.is_null(), "{method} returned null");
+    let arr = JByteArray::from(res);
+    env.convert_byte_array(arr).map_err(|e| anyhow::anyhow!("{method} read failed: {e}"))
+}
+
+pub fn seal_secret(plain: &[u8]) -> anyhow::Result<Vec<u8>> {
+    call_vault_transform("sealSecret", plain)
+}
+
+pub fn unseal_secret(blob: &[u8]) -> anyhow::Result<Vec<u8>> {
+    call_vault_transform("unsealSecret", blob)
 }
 
 pub fn on_back() -> bool {
