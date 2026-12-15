@@ -27,6 +27,7 @@ pub const APP_NAME: &str = "Youtube Music";
 /// ytm-rs's icon, from its website: the example song's artwork in Settings' preview.
 pub const ICON: &str = "https://grapedjuice.github.io/ytm-rs/icon-192.png";
 
+#[cfg(not(target_os = "android"))]
 const RETRY: Duration = Duration::from_secs(15);
 
 /// What a line of the card shows.

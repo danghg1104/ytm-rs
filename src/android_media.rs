@@ -61,40 +61,43 @@ pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
         log::warn!("android_media: failed to get JavaVM");
         return;
     };
-    let Ok(mut env) = vm.attach_current_thread() else {
-        log::warn!("android_media: failed to attach JNI thread");
-        return;
-    };
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    if activity.is_null() {
-        return;
-    }
-    let Ok(context) = env.new_global_ref(&activity) else {
-        return;
-    };
-    let Ok(loader) = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[]) else {
-        return;
-    };
-    let Ok(loader_obj) = loader.l() else {
-        return;
-    };
-    let Ok(class_name) = env.new_string("com.grapedjuice.ytmrs.MediaPlaybackService") else {
-        return;
-    };
-    let Ok(cls) = env.call_method(
-        &loader_obj,
-        "loadClass",
-        "(Ljava/lang/String;)Ljava/lang/Class;",
-        &[JValue::Object(&class_name)],
-    ) else {
-        log::warn!("android_media: MediaPlaybackService class not found");
-        return;
-    };
-    let Ok(cls_obj) = cls.l() else {
-        return;
-    };
-    let Ok(service_class) = env.new_global_ref(&cls_obj) else {
-        return;
+    let (context, service_class) = {
+        let Ok(mut env) = vm.attach_current_thread() else {
+            log::warn!("android_media: failed to attach JNI thread");
+            return;
+        };
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        if activity.is_null() {
+            return;
+        }
+        let Ok(context) = env.new_global_ref(&activity) else {
+            return;
+        };
+        let Ok(loader) = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[]) else {
+            return;
+        };
+        let Ok(loader_obj) = loader.l() else {
+            return;
+        };
+        let Ok(class_name) = env.new_string("com.grapedjuice.ytmrs.MediaPlaybackService") else {
+            return;
+        };
+        let Ok(cls) = env.call_method(
+            &loader_obj,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&class_name)],
+        ) else {
+            log::warn!("android_media: MediaPlaybackService class not found");
+            return;
+        };
+        let Ok(cls_obj) = cls.l() else {
+            return;
+        };
+        let Ok(service_class) = env.new_global_ref(&cls_obj) else {
+            return;
+        };
+        (context, service_class)
     };
     let _ = JNI_STATE.set(JniState { vm, context, service_class });
 }
@@ -237,9 +240,12 @@ impl Media {
         let Ok(jartist) = env.new_string(&self.artist) else {
             return;
         };
-        let cls: &JClass<'_> = jni.service_class.as_obj().into();
+        let Ok(cls_obj) = env.new_local_ref(jni.service_class.as_obj()) else {
+            return;
+        };
+        let cls = JClass::from(cls_obj);
         let res = env.call_static_method(
-            cls,
+            &cls,
             "updateState",
             "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZJJ)V",
             &[
