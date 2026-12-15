@@ -134,6 +134,7 @@ wry = "0.57.0"
 eframe = { version = "0.37", default-features = false, features = ["android-native-activity", "glow", "default_fonts"] }
 jni = "0.21"
 openssl = { version = "0.10", features = ["vendored"] }
+rquickjs = { version = "0.14.0", features = ["bindgen"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 [profile.release]

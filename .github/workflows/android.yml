@@ -19,7 +19,7 @@ jobs:
       - name: Install system build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm pkg-config libssl-dev
+          sudo apt-get install -y nasm pkg-config libssl-dev clang libclang-dev
 
       - name: Install cargo-ndk
         uses: taiki-e/install-action@v2
