@@ -1957,8 +1957,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if bar_space.clicked() {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
-    // A finger swiping up the bar opens it too, and down closes it.
-    super::bar_swipe::swipe(app, ui.ctx(), full, "bar", None);
+    // A finger swiping up the bar opens it too, down closes it, and sideways skips.
+    super::bar_swipe::swipe(app, ui.ctx(), full, "bar", None, true);
     // A floating bar is rounded: keep the progress line clear of its corners.
     let look = app.look();
     let inset = if look.chrome.player_bar == crate::preset::PlayerBar::Floating { look.chrome.bar_radius.min(full.height() / 2.0) } else { 0.0 };

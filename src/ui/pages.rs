@@ -5304,7 +5304,7 @@ fn switch_row(ui: &mut Ui, mark: char, on: &mut bool, label: &str, hint: Option<
 }
 
 /// An equalizer preset's name (`eq::PRESETS`'), in the app's language.
-fn eq_preset_label(name: &'static str) -> &'static str {
+pub(super) fn eq_preset_label(name: &'static str) -> &'static str {
     eq_preset_message(name).unwrap_or(name)
 }
 

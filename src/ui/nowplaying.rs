@@ -91,10 +91,10 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             backdrop(app, ui, sheet, shown, now, behind);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
             body(app, &mut child, now);
-            // A finger swiping down it closes it, as on the bar; not one dragging the
-            // lyrics, the seek line or the window. After `body`, so those drags are known.
+            // A finger swiping down closes it, as on the bar, and sideways skips on the Art tab;
+            // not one dragging the lyrics, the seek line or the window. After `body`, so those drags are known.
             if t >= 1.0 {
-                super::bar_swipe::swipe(app, ctx, rect, "now-playing", Some(sheet_id));
+                super::bar_swipe::swipe(app, ctx, rect, "now-playing", Some(sheet_id), app.np_tab == NpTab::Art && !app.fullscreen);
             }
         });
 }
@@ -390,23 +390,28 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0));
         let menu_right = ui.cursor().right();
         options_menu(app, ui, &heard, lyrics_menu, false);
-        // Just the ⋯ menu until the pointer comes near it; then Lyrics, Up next and full
-        // screen slide out to its left, and stay while one of them has keyboard focus.
-        // Their full width and whether one has focus, from the last frame they showed.
+        let avail = (ui.available_width() - 12.0).max(0.0);
+        // Just the ⋯ menu until the pointer comes near it on desktop (always visible on Android touch);
+        // then Lyrics, Up next and full screen slide out to its left, staying while focused.
         let id = egui::Id::unique("np-header-extras-state");
         let (full_w, focused) = ui.ctx().data(|d| d.get_temp::<(f32, bool)>(id)).unwrap_or((220.0, false));
         // Around the ⋯ button and where they'll show, a little below the header too.
         let near = Rect::from_min_max(pos2(ui.cursor().right() - full_w - 48.0, header.top()), pos2(menu_right + 24.0, header.bottom() + 24.0));
         let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| near.contains(p));
-        let t = theme::anim_bool(ui.ctx(), "np-header-extras", hovered || focused, 0.2);
+        let want = header_extras_wanted(hovered, focused, cfg!(target_os = "android"));
+        let t = theme::anim_bool(ui.ctx(), "np-header-extras", want, 0.2);
         if t <= 0.0 {
             ui.ctx().data_mut(|d| d.insert_temp(id, (full_w, false)));
             return;
         }
         ui.add_space(8.0);
-        let (w, focused) = header_extras(app, ui, full_w, t, t, false, no_lyrics, video_mode);
+        let (w, focused) = header_extras(app, ui, full_w, Some(avail), t, t, false, no_lyrics, video_mode);
         ui.ctx().data_mut(|d| d.insert_temp(id, (w, focused)));
     });
+}
+
+fn header_extras_wanted(hovered: bool, focused: bool, touch: bool) -> bool {
+    hovered || focused || touch
 }
 
 /// Now playing's buttons in the notches: the close arrow in its own at the top left, the
@@ -446,7 +451,7 @@ fn notch_header(app: &mut App, ui: &mut Ui, heard: &crate::model::Track, lyrics_
     let near = Rect::from_min_max(pos2(slot.right() - NOTCH_BUTTON.x - GAP - full_w - 16.0, slot.top() - 3.0), pos2(slot.right() + 4.0, slot.bottom() + 24.0));
     let (full_w, focused) = if t > 0.0 {
         n.add_space(GAP);
-        header_extras(app, &mut n, full_w, t, shown, true, no_lyrics, video_mode)
+        header_extras(app, &mut n, full_w, None, t, shown, true, no_lyrics, video_mode)
     } else {
         (full_w, false)
     };
@@ -455,11 +460,95 @@ fn notch_header(app: &mut App, ui: &mut Ui, heard: &crate::model::Track, lyrics_
 
 /// Lyrics, Up next (and Comments) and full screen, sliding out `t` of their `full_w`
 /// to the left of the ⋯ menu, `alpha` seen: `compact` in the window buttons' notch.
-/// Their full width now, and whether one has keyboard focus.
+/// Clamped and scrollable within `max_w` when narrow. Returns full width and keyboard focus.
 #[allow(clippy::too_many_arguments)]
-fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, compact: bool, no_lyrics: bool, video_mode: bool) -> (f32, bool) {
+fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, max_w: Option<f32>, t: f32, alpha: f32, compact: bool, no_lyrics: bool, video_mode: bool) -> (f32, bool) {
     let h = if compact { super::titlebar::NOTCH_BUTTON.y } else { ui.max_rect().height() };
-    let (slot, _) = ui.allocate_exact_size(vec2(full_w * t, h), Sense::hover());
+    let slot_w = (full_w * t).min(max_w.unwrap_or(f32::INFINITY));
+    let (slot, _) = ui.allocate_exact_size(vec2(slot_w, h), Sense::hover());
+    let overflow = max_w.is_some_and(|m| full_w > m + 1.0 && m > 0.0);
+    let draw_fs = |app: &mut App, ui: &mut Ui| -> bool {
+        let (g, name) = if app.fullscreen { (icon::SHRINK, crate::tr!("player-exit-full-screen")) } else { (icon::EXPAND, crate::tr!("player-full-screen")) };
+        let fs_btn = if compact { super::titlebar::notch_button(ui, g, 15.0, name, false) } else { icon_button(ui, g, 18.0, name, false) };
+        if fs_btn.clicked() {
+            let fs = !app.fullscreen;
+            app.set_fullscreen(ui.ctx(), fs);
+        }
+        fs_btn.has_focus()
+    };
+    let draw_tabs = |app: &mut App, ui: &mut Ui, ltr: bool| -> bool {
+        let chip = |ui: &mut Ui, label: &str, on: bool| if compact { super::titlebar::notch_chip(ui, label, on) } else { widgets::default_chip(ui, label, on) };
+        if !app.show_comments && app.np_tab == NpTab::Comments {
+            app.np_tab = NpTab::Art;
+        }
+        let mut focused = false;
+        let order = [NpTab::Lyrics, NpTab::UpNext, NpTab::Related, NpTab::Comments];
+        for i in 0..order.len() {
+            let tab = if ltr { order[i] } else { order[order.len() - 1 - i] };
+            match tab {
+                NpTab::Lyrics => {
+                    // A song without lyrics: the chip is off and does nothing, but the choice
+                    // stays Lyrics so the next song that has them shows them.
+                    let lyr = ui.scope(|ui| {
+                        if no_lyrics {
+                            ui.disable();
+                            ui.multiply_opacity(0.45);
+                        }
+                        chip(ui, crate::tr!("settings-lyrics"), app.np_tab == NpTab::Lyrics && !no_lyrics)
+                            .on_disabled_hover_text(if video_mode { crate::tr!("player-video-lyrics") } else { crate::tr!("player-no-lyrics") })
+                    });
+                    if lyr.inner.clicked() {
+                        app.np_tab = if app.np_tab == NpTab::Lyrics { NpTab::Art } else { NpTab::Lyrics };
+                    }
+                    focused |= lyr.inner.has_focus();
+                }
+                _ => {
+                    let label = match tab {
+                        NpTab::Comments => {
+                            if !app.show_comments {
+                                continue;
+                            }
+                            crate::tr!("player-comments")
+                        }
+                        NpTab::Related => crate::tr!("player-related"),
+                        NpTab::UpNext => crate::tr!("ui-up-next"),
+                        NpTab::Lyrics | NpTab::Art => unreachable!(),
+                    };
+                    let r = chip(ui, label, app.np_tab == tab);
+                    if r.clicked() {
+                        app.np_tab = if app.np_tab == tab { NpTab::Art } else { tab };
+                    }
+                    focused |= r.has_focus();
+                }
+            }
+        }
+        focused
+    };
+    if overflow {
+        let mut eui = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        eui.set_clip_rect(slot.intersect(ui.clip_rect()));
+        eui.multiply_opacity(alpha);
+        let mut focused = false;
+        let mut measured = full_w;
+        egui::ScrollArea::horizontal()
+            .id_salt("np-header-extras-scroll")
+            .max_width(slot_w)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, true])
+            .show(&mut eui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_height(h);
+                    if compact {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                    }
+                    focused |= draw_tabs(app, ui, true);
+                    ui.add_space(if compact { 2.0 } else { 8.0 });
+                    focused |= draw_fs(app, ui);
+                    measured = ui.min_rect().width();
+                });
+            });
+        return (measured, focused);
+    }
     let mut eui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(pos2(slot.right() - full_w, slot.top()), slot.max))
@@ -471,47 +560,9 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, co
     if compact {
         ui.spacing_mut().item_spacing.x = 4.0;
     }
-    let chip = |ui: &mut Ui, label: &str, on: bool| if compact { super::titlebar::notch_chip(ui, label, on) } else { widgets::default_chip(ui, label, on) };
-    let (g, name) = if app.fullscreen { (icon::SHRINK, crate::tr!("player-exit-full-screen")) } else { (icon::EXPAND, crate::tr!("player-full-screen")) };
-    let fs_btn = if compact { super::titlebar::notch_button(ui, g, 15.0, name, false) } else { icon_button(ui, g, 18.0, name, false) };
-    if fs_btn.clicked() {
-        let fs = !app.fullscreen;
-        app.set_fullscreen(ui.ctx(), fs);
-    }
+    let mut focused = draw_fs(app, ui);
     ui.add_space(if compact { 2.0 } else { 8.0 });
-    let mut focused = fs_btn.has_focus();
-    // Clicking the active chip again turns it off, leaving just the artwork. These look
-    // the same in every theme.
-    // Comments, rightmost of the three (right to left: drawn first), with Settings ›
-    // Playback › Show comments on.
-    if !app.show_comments && app.np_tab == NpTab::Comments {
-        app.np_tab = NpTab::Art;
-    }
-    let com = app.show_comments.then(|| chip(ui, crate::tr!("player-comments"), app.np_tab == NpTab::Comments));
-    if com.as_ref().is_some_and(|c| c.clicked()) {
-        app.np_tab = if app.np_tab == NpTab::Comments { NpTab::Art } else { NpTab::Comments };
-    }
-    let rel = chip(ui, crate::tr!("player-related"), app.np_tab == NpTab::Related);
-    if rel.clicked() {
-        app.np_tab = if app.np_tab == NpTab::Related { NpTab::Art } else { NpTab::Related };
-    }
-    let up = chip(ui, crate::tr!("ui-up-next"), app.np_tab == NpTab::UpNext);
-    if up.clicked() {
-        app.np_tab = if app.np_tab == NpTab::UpNext { NpTab::Art } else { NpTab::UpNext };
-    }
-    // A song without lyrics: the chip is off and does nothing, but the choice stays
-    // Lyrics so the next song that has them shows them.
-    let lyr = ui.scope(|ui| {
-        if no_lyrics {
-            ui.disable();
-            ui.multiply_opacity(0.45);
-        }
-        chip(ui, crate::tr!("settings-lyrics"), app.np_tab == NpTab::Lyrics && !no_lyrics).on_disabled_hover_text(if video_mode { crate::tr!("player-video-lyrics") } else { crate::tr!("player-no-lyrics") })
-    });
-    if lyr.inner.clicked() {
-        app.np_tab = if app.np_tab == NpTab::Lyrics { NpTab::Art } else { NpTab::Lyrics };
-    }
-    focused |= up.has_focus() || rel.has_focus() || lyr.inner.has_focus() || com.is_some_and(|c| c.has_focus());
+    focused |= draw_tabs(app, ui, false);
     (ui.min_rect().width(), focused)
 }
 
@@ -2474,22 +2525,31 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
     widgets::menu_popup(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         // Kept short: the song's first actions as icons, the lyrics sources behind one row.
         widgets::menu_body(ui, 256.0);
-        heard_action_icons(app, ui, track);
-        menu_divider(ui);
-        if lyrics {
-            lyric_options(app, ui);
+        let menu_items = |ui: &mut Ui| {
+            heard_action_icons(app, ui, track);
             menu_divider(ui);
-        }
-        if app.shown_video().is_some() {
-            quality_rows(app, ui);
+            if lyrics {
+                lyric_options(app, ui);
+                menu_divider(ui);
+            }
+            if app.shown_video().is_some() {
+                quality_rows(app, ui);
+                menu_divider(ui);
+            }
+            // Not in a jam: pausing would pause everyone in it.
+            if !app.jam.active() {
+                sleep_row(app, ui);
+            }
+            eq_row(app, ui);
             menu_divider(ui);
+            widgets::song_actions_rest(ui, track, None, None, &mut app.actions);
+        };
+        if narrow_submenu(ui.ctx().content_rect().width()) {
+            let max_h = (ui.ctx().content_rect().height() - 96.0).max(200.0);
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, menu_items);
+        } else {
+            menu_items(ui);
         }
-        // Not in a jam: pausing would pause everyone in it.
-        if !app.jam.active() {
-            sleep_row(app, ui);
-            menu_divider(ui);
-        }
-        widgets::song_actions_rest(ui, track, None, None, &mut app.actions);
     });
     open
 }
@@ -2516,8 +2576,10 @@ fn sleep_row(app: &mut App, ui: &mut Ui) {
         Some(Sleep::At(at)) => minutes(at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
     };
     let mut pick = None;
-    submenu_row(ui, crate::tr!("player-sleep-timer"), &left, None, None, true, |ui| {
-        widgets::menu_body(ui, 200.0);
+    submenu_row(ui, crate::tr!("player-sleep-timer"), &left, None, None, true, |ui, inline| {
+        if !inline {
+            widgets::menu_body(ui, 200.0);
+        }
         if widgets::menu_choice(ui, crate::tr!("player-sleep-off"), app.sleep.is_none()) {
             pick = Some(None);
         }
@@ -2535,6 +2597,42 @@ fn sleep_row(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Quick equalizer preset picker inside Now Playing's options menu.
+fn eq_row(app: &mut App, ui: &mut Ui) {
+    use crate::audio::eq;
+    let current_name = eq::preset_name(&app.eq_gains);
+    let value = if !app.eq_on {
+        crate::tr!("player-sleep-off")
+    } else {
+        current_name.map_or(crate::tr!("settings-custom"), super::pages::eq_preset_label)
+    };
+    let mut pick: Option<Option<eq::Gains>> = None;
+    submenu_row(ui, crate::tr!("settings-equalizer"), value, None, None, true, |ui, inline| {
+        if !inline {
+            widgets::menu_body(ui, 210.0);
+        }
+        if widgets::menu_choice(ui, crate::tr!("player-sleep-off"), !app.eq_on) {
+            pick = Some(None);
+        }
+        for (name, gains) in &eq::PRESETS {
+            let active = app.eq_on && current_name == Some(*name);
+            if widgets::menu_choice(ui, super::pages::eq_preset_label(name), active) {
+                pick = Some(Some(*gains));
+            }
+        }
+    });
+    if let Some(choice) = pick {
+        match choice {
+            None => app.eq_on = false,
+            Some(gains) => {
+                app.eq_on = true;
+                app.eq_gains = gains;
+            }
+        }
+        app.set_eq();
+    }
+}
+
 fn lyric_options(app: &mut App, ui: &mut Ui) {
     if let Some((id, set)) = app.lyrics.as_ref() {
         let id = id.clone();
@@ -2549,8 +2647,10 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
             // One row, the source shown on it; the others open beside the menu.
             // With only one, the row says so in its tip, so the label stays short.
             let tip = (n <= 1).then(|| crate::tr!("player-only-lyrics-source"));
-            submenu_row(ui, crate::tr!("player-lyrics-source"), shown.name(), Some(sync_color(shown.sync())), tip, n > 1, |ui| {
-                widgets::menu_body(ui, 300.0);
+            submenu_row(ui, crate::tr!("player-lyrics-source"), shown.name(), Some(sync_color(shown.sync())), tip, n > 1, |ui, inline| {
+                if !inline {
+                    widgets::menu_body(ui, 300.0);
+                }
                 for p in &available {
                     if source_row(ui, p.name(), p.sync(), *p == shown) {
                         pick = Some(*p);
@@ -2605,13 +2705,27 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Screen widths below this expand submenus inline inside the menu instead of beside it.
+const NARROW_SUBMENU_W: f32 = 560.0;
+
+fn narrow_submenu(width: f32) -> bool {
+    width < NARROW_SUBMENU_W
+}
+
 /// A row naming something and what it's at (`value`, after `dot` when there is one); when
-/// `opens`, an arrow, and `contents` beside the menu on hover or click. The value keeps up
-/// to half the row and the label what's left, each cut short (full text on hover) to fit.
-fn submenu_row(ui: &mut Ui, label: &str, value: &str, dot: Option<Color32>, tip: Option<&str>, opens: bool, contents: impl FnOnce(&mut Ui)) {
+/// `opens`, an arrow, and `contents` beside the menu on hover/click (or inline on narrow screens).
+fn submenu_row(ui: &mut Ui, label: &str, value: &str, dot: Option<Color32>, tip: Option<&str>, opens: bool, contents: impl FnOnce(&mut Ui, bool)) {
+    let inline = narrow_submenu(ui.ctx().content_rect().width());
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), if opens { Sense::click() } else { Sense::hover() });
     let resp = named(resp, label);
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::containers::menu::SubMenu::id_from_widget_id(resp.id));
+    let resp = if inline && opens { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let inline_id = resp.id.with("inline");
+    let mut inline_open = inline && opens && ui.ctx().data(|d| d.get_temp::<bool>(inline_id)).unwrap_or(false);
+    if inline && opens && resp.clicked() {
+        inline_open = !inline_open;
+        ui.ctx().data_mut(|d| d.insert_temp(inline_id, inline_open));
+    }
+    let open = if inline { inline_open } else { egui::Popup::is_id_open(ui.ctx(), egui::containers::menu::SubMenu::id_from_widget_id(resp.id)) };
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), opens && (resp.hovered() || open), 0.12);
     if h > 0.0 {
         ui.painter().rect_filled(row, theme::menu_item_radius(), theme::glass(0.08 * h));
@@ -2640,8 +2754,30 @@ fn submenu_row(ui: &mut Ui, label: &str, value: &str, dot: Option<Color32>, tip:
     let value_pos = pos2(value_x, row.center().y - value_g.size().y / 2.0);
     widgets::galley_tipped(ui, value_pos, value_g, theme::text_dim(), value);
     if opens {
-        widgets::icon_at(ui, pos2(row.right() - 18.0, row.center().y), icon::CHEVRON_RIGHT, 14.0, theme::text_dim());
-        egui::containers::menu::SubMenu::new().show(ui, &resp, contents);
+        let chevron = if inline && inline_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
+        widgets::icon_at(ui, pos2(row.right() - 18.0, row.center().y), chevron, 14.0, theme::text_dim());
+        if inline {
+            if inline_open {
+                let pad_x = 10.0;
+                let inner_w = (ui.available_width() - pad_x).max(160.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad_x);
+                    ui.allocate_ui_with_layout(vec2(inner_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        egui::Frame::new()
+                            .fill(theme::glass(0.05))
+                            .corner_radius(theme::menu_item_radius())
+                            .inner_margin(egui::Margin::symmetric(4, 4))
+                            .show(ui, |ui| {
+                                ui.set_width((inner_w - 8.0).max(152.0));
+                                ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                                contents(ui, true);
+                            });
+                    });
+                });
+            }
+        } else {
+            egui::containers::menu::SubMenu::new().show(ui, &resp, |ui| contents(ui, false));
+        }
     }
 }
 
@@ -2811,5 +2947,15 @@ mod tests {
         assert!(lyrics_panel_wanted(None, true, true));
         assert!(lyrics_panel_wanted(Some(false), false, true));
         assert!(!lyrics_panel_wanted(Some(false), true, true));
+    }
+
+    #[test]
+    fn touch_header_and_inline_submenu_helpers() {
+        assert!(!header_extras_wanted(false, false, false));
+        assert!(header_extras_wanted(true, false, false));
+        assert!(header_extras_wanted(false, true, false));
+        assert!(header_extras_wanted(false, false, true));
+        assert!(narrow_submenu(393.0));
+        assert!(!narrow_submenu(720.0));
     }
 }
