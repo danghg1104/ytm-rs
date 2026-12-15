@@ -2810,7 +2810,16 @@ fn mobile_player_row(app: &mut App, ui: &mut Ui, row: Rect, track: Option<&Track
         }
     }
 
-    let play_center = pos2(row.right() - 62.0, cy);
+    let (play_center, next_center) = if track.is_some() {
+        (pos2(row.right() - 62.0, cy), pos2(row.right() - 18.0, cy))
+    } else {
+        let prev_r = Rect::from_center_size(pos2(row.center().x - 48.0, cy), Vec2::splat(36.0));
+        let mut prev_ui = ui.new_child(egui::UiBuilder::new().max_rect(prev_r));
+        if icon_button(&mut prev_ui, icon::SKIP_BACK, 20.0, crate::tr!("ui-previous"), false).clicked() {
+            app.prev();
+        }
+        (pos2(row.center().x, cy), pos2(row.center().x + 48.0, cy))
+    };
     let disc_r = (row.height() * 0.36).clamp(17.0, 21.0);
     let pr = Rect::from_center_size(play_center, Vec2::splat(disc_r * 2.0 + 4.0));
     let presp = named(ui.interact(pr, ui.scope_id().with("mobile-play"), Sense::click()), if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") });
@@ -2858,7 +2867,7 @@ fn mobile_player_row(app: &mut App, ui: &mut Ui, row: Rect, track: Option<&Track
         app.toggle();
     }
 
-    let next_r = Rect::from_center_size(pos2(row.right() - 18.0, cy), Vec2::splat(36.0));
+    let next_r = Rect::from_center_size(next_center, Vec2::splat(36.0));
     let mut next_ui = ui.new_child(egui::UiBuilder::new().max_rect(next_r));
     if icon_button(&mut next_ui, icon::SKIP_FORWARD, 20.0, crate::tr!("ui-next"), false).clicked() {
         app.next();
