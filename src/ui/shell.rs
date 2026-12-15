@@ -7,7 +7,7 @@ use egui::{Align2, Color32, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 use super::widgets::{self, icon_at, icon_button, named, paint_cover, text_at};
 use super::{Action, App, LibTab, NpTab, Page, Repeat, fmt_time, row_drag};
 use crate::link::{self, Link};
-use crate::model::{Card, Target};
+use crate::model::{Card, Target, Track};
 use crate::shader::Params;
 use crate::theme::{self, icon};
 
