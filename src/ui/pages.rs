@@ -5745,38 +5745,40 @@ fn setting_row_response(ui: &mut Ui, title: &str, desc: Option<&str>, control_w:
     // Up to three lines, and as many again for each line the description starts itself.
     let desc_g = desc.map(|d| widgets::galley_wrapped_based(ui, d, theme::regular(12.5), theme::text_dim(), text_w, 3 * (1 + d.matches('\n').count()), base));
     let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
-    let ctl_h_id = ui.scope_id().with(("setting-ctl-h", title));
-    let ctl_h = if stacked { ui.data(|d| d.get_temp::<f32>(ctl_h_id)).unwrap_or(34.0) } else { 0.0 };
-    let h = if stacked { (text_h + 10.0 + ctl_h + 24.0).max(58.0) } else { (text_h + 26.0).max(58.0) };
-    let (rect, row) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
-    let top = if stacked { rect.top() + 12.0 } else { rect.center().y - text_h / 2.0 };
-    // In a right-to-left language, the text starts at the right of its column.
-    let x = |g: &egui::Galley| if base.is_some() { rect.left() + text_w - g.size().x } else { rect.left() };
-    let title_pos = pos2(x(&title_g), top);
-    widgets::galley_tipped(ui, title_pos, title_g.clone(), theme::with_alpha(theme::text(), fade), title);
-    if let (Some(d), Some(g)) = (desc, desc_g) {
-        let desc_pos = pos2(x(&g), top + title_g.size().y + 3.0);
-        widgets::galley_tipped(ui, desc_pos, g, theme::with_alpha(theme::text_dim(), fade), d);
-    }
+    let paint_text = |ui: &mut Ui, left: f32, top: f32| {
+        // In a right-to-left language, the text starts at the right of its column.
+        let x = |g: &egui::Galley| if base.is_some() { left + text_w - g.size().x } else { left };
+        widgets::galley_tipped(ui, pos2(x(&title_g), top), title_g.clone(), theme::with_alpha(theme::text(), fade), title);
+        if let (Some(d), Some(g)) = (desc, desc_g.as_ref()) {
+            widgets::galley_tipped(ui, pos2(x(g), top + title_g.size().y + 3.0), g.clone(), theme::with_alpha(theme::text_dim(), fade), d);
+        }
+    };
     if stacked {
-        let ctl = Rect::from_min_max(pos2(rect.left(), top + text_h + 10.0), pos2(rect.right(), rect.bottom() - 10.0));
-        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)));
-        control(&mut cui);
-        let ch = cui.min_rect().height().max(28.0);
-        if (ch - ctl_h).abs() > 0.5 {
-            ui.data_mut(|d| d.insert_temp(ctl_h_id, ch));
-            ui.ctx().request_repaint();
-        }
-    } else {
-        let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
-        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        control(&mut cui);
-        let used = cui.min_rect().width();
-        if used > control_w + 0.5 || (w < 540.0 && used_prev.is_none_or(|p| (p - used).abs() > 0.5)) {
-            ui.data_mut(|d| d.insert_temp(drawn, used));
-            ui.ctx().request_repaint();
-        }
+        // Sequential vertical layout avoids feeding a wrapped child's `min_rect()` height
+        // back into a fixed `Align::Center` parent rect across frames (which grew unboundedly).
+        let resp = ui.vertical(|ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (text_rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + text_h + 10.0), Sense::hover());
+            paint_text(ui, text_rect.left(), text_rect.top() + 12.0);
+            ui.allocate_ui_with_layout(vec2(w, 38.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                control(ui);
+            });
+            ui.add_space(12.0);
+        });
+        return Some(resp.response);
+    }
+    let h = (text_h + 26.0).max(58.0);
+    let (rect, row) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    paint_text(ui, rect.left(), rect.center().y - text_h / 2.0);
+    let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
+    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    control(&mut cui);
+    let used = cui.min_rect().width();
+    if used > control_w + 0.5 || (w < 540.0 && used_prev.is_none_or(|p| (p - used).abs() > 0.5)) {
+        ui.data_mut(|d| d.insert_temp(drawn, used));
+        ui.ctx().request_repaint();
     }
     Some(row)
 }
@@ -6385,5 +6387,36 @@ mod pinned_device_tests {
         assert_eq!(ids(Some(&(Destination::Local(Some("b".into())), "USB Headset".into()))), ["a", "c"]);
         // A pin on something that isn't a listed card hides nothing.
         assert_eq!(ids(Some(&(Destination::Local(None), String::new()))), ["a", "b", "c"]);
+    }
+}
+
+#[cfg(test)]
+mod setting_row_tests {
+    use super::{dropdown_button, setting_row_response};
+    use egui::{Pos2, RawInput, Rect, vec2};
+
+    #[test]
+    fn stacked_setting_row_height_stabilizes_without_sliding_down() {
+        let ctx = egui::Context::default();
+        let mut heights = Vec::new();
+        let mut btn_ys = Vec::new();
+        for _ in 0..20 {
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(305.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                if let Some(row) = setting_row_response(ui, "Mode", Some("Light or dark pages, in any theme."), 210.0, |ui| {
+                    let b = dropdown_button(ui, "System", 160.0, "Mode");
+                    btn_ys.push(b.rect.top());
+                }) {
+                    heights.push(row.rect.height());
+                }
+            });
+            out.textures_delta.clear();
+        }
+        let settled_h = *heights.last().unwrap();
+        let settled_y = *btn_ys.last().unwrap();
+        // Frame 0 measures width (160 > side_room 135), frame 1+ stacks and stays constant.
+        assert!(settled_h < 150.0, "row height grew unexpectedly: {heights:?}");
+        assert!((heights[2] - settled_h).abs() < 0.1, "row height drifted: {heights:?}");
+        assert!((btn_ys[2] - settled_y).abs() < 0.1, "control drifted down: {btn_ys:?}");
     }
 }
