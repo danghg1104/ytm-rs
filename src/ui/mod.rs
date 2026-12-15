@@ -3086,7 +3086,8 @@ impl eframe::App for App {
         if self.np_open {
             self.settings_open = false;
         }
-        let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() };
+        let mobile_nav_h = if mobile_portrait && !self.fullscreen && !self.np_open { 58.0 } else { 0.0 };
+        let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() + mobile_nav_h };
         pages::settings_sheet(self, &ctx, screen.with_max_y(screen.bottom() - under_bar));
         if np > 0.001 {
             theme::set_mode(&ctx, false);

@@ -2168,6 +2168,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
 
     let [pad_x, pad_top] = chrome.bar_pad.unwrap_or([16.0, 6.0]);
     let row = Rect::from_min_max(pos2(full.left() + pad_x, full.top() + pad_top), pos2(full.right() - pad_x, full.bottom()));
+    if cfg!(target_os = "android") && row.width() < 520.0 {
+        mobile_player_row(app, ui, row, track.as_ref(), playing, bar_space, now);
+        return;
+    }
     let cy = row.center().y;
     let time_under = chrome.time_at == crate::preset::TimeAt::UnderTransport;
     // Stock YouTube Music's order: the transport on the left, the song in the middle.
@@ -2731,6 +2735,133 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let at = pos2(right - g.size().x, cy - g.size().y / 2.0);
         let hit = Rect::from_x_y_ranges(right - time_w..=right, at.y..=at.y + g.size().y);
         widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+    }
+}
+
+/// Compact portrait bar on Android: full-width song title/artist alongside Like, Play/Pause, Next.
+fn mobile_player_row(app: &mut App, ui: &mut Ui, row: Rect, track: Option<&Track>, playing: bool, bar_space: egui::Response, now: f64) {
+    let (thumb_px, thumb_r, title_weight, title_px, byline_px, byline_a, play_btn, accent_ctl) = {
+        let look = app.look();
+        let c = &look.chrome;
+        (
+            c.thumb_px,
+            c.thumb_radius.unwrap_or(theme::thumb_radius() + 1.0),
+            c.bar_title_weight,
+            c.bar_title_px,
+            c.bar_byline_px,
+            c.bar_byline_alpha,
+            c.play_button,
+            look.app.accent_controls || app.accent_controls,
+        )
+    };
+    let cy = row.center().y;
+    let controls_left = if track.is_some() { row.right() - 122.0 } else { row.right() - 84.0 };
+
+    if let Some(t) = track {
+        let art_side = thumb_px.unwrap_or(row.height() - 14.0).clamp(36.0, 52.0);
+        let art = Rect::from_center_size(pos2(row.left() + art_side / 2.0 + 2.0, cy), Vec2::splat(art_side));
+        let song_x = art.right() + 10.0;
+        let w = (controls_left - 8.0 - song_x).max(40.0);
+        let song_area = Rect::from_min_max(art.left_top(), pos2(song_x + w, art.bottom()));
+        let song_menu = ui.interact(song_area, ui.scope_id().with("mobile-song-menu"), Sense::click());
+        if song_menu.clicked() {
+            app.actions.push(Action::OpenNowPlaying(!app.np_open));
+        }
+        let ar = ui.interact(art, ui.scope_id().with("mobile-np-art"), Sense::click());
+        paint_cover(ui, art, &t.thumbs, thumb_r, 1.0);
+        if ar.clicked() {
+            app.actions.push(Action::OpenNowPlaying(!app.np_open));
+        }
+        let (tr, _) = widgets::title_at_elided(ui, pos2(song_x, cy - 17.0), &t.title, t.explicit, theme::weighted(title_weight, title_px), theme::text(), w);
+        let tresp = ui.interact(tr, ui.scope_id().with("mobile-np-title"), Sense::click());
+        if tresp.clicked() {
+            app.actions.push(Action::OpenNowPlaying(true));
+        }
+        widgets::text_at_elided(ui, pos2(song_x, cy + 2.0), &t.artist_line(), theme::regular(byline_px), theme::with_alpha(theme::text_dim(), byline_a), w);
+
+        let row_id = ui.scope_id().with("mobile-menu-row");
+        let menu_on = [bar_space, song_menu, ar, tresp];
+        let open = menu_on.iter().any(|r| egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(r)));
+        let qrow = match ui.data(|d| d.get_temp::<Option<std::sync::Arc<super::queue::Row>>>(row_id)) {
+            Some(r) if open => r,
+            _ => app.queue.current_entry().and_then(|e| e.row.clone()),
+        };
+        ui.data_mut(|d| d.insert_temp(row_id, qrow.clone()));
+        let remove = qrow.filter(|r| app.own_row(r).is_some()).map(widgets::PlaylistRemove::Queued);
+        let t_menu = app.playing_track().cloned().unwrap_or_else(|| t.clone());
+        let liked = app.heard_liked();
+        for r in &menu_on {
+            widgets::context_popup(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| widgets::song_menu(ui, &t_menu, None, liked, remove.as_ref(), None, &mut app.actions));
+        }
+
+        let lpos = pos2(row.right() - 104.0, cy);
+        let lr = Rect::from_center_size(lpos, Vec2::splat(34.0));
+        let lresp = named(ui.interact(lr, ui.scope_id().with(("mobile-like", &t_menu.id, app.generation)), Sense::click()), if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") });
+        let gesture = super::ratings::like_gesture(ui, &lresp, (), liked, None);
+        let pop = theme::anim_bool(ui.ctx(), ("mobile-liked", &t_menu.id), liked, 0.3);
+        let size = 19.0 * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
+        let outline = theme::lerp_color(theme::text_dim(), theme::RED, pop);
+        super::ratings::unlike_heart(ui, lpos, size, pop, outline, theme::RED, gesture.progress);
+        if gesture.hint {
+            super::ratings::unlike_hint(ui, &lresp);
+        }
+        if gesture.activate && let Some(action) = app.heard_like_action(!liked) {
+            app.actions.push(action);
+        }
+    }
+
+    let play_center = pos2(row.right() - 62.0, cy);
+    let disc_r = (row.height() * 0.36).clamp(17.0, 21.0);
+    let pr = Rect::from_center_size(play_center, Vec2::splat(disc_r * 2.0 + 4.0));
+    let presp = named(ui.interact(pr, ui.scope_id().with("mobile-play"), Sense::click()), if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") });
+    let press_scale = if presp.is_pointer_button_down_on() { 0.92 } else { 1.0 };
+    use crate::preset::PlayButton;
+    let kind = if accent_ctl { PlayButton::Accent } else { play_btn };
+    let glyph = match kind {
+        PlayButton::Disc => {
+            ui.painter().circle_filled(play_center, disc_r * press_scale, if theme::light() { theme::text() } else { Color32::WHITE });
+            theme::on_text()
+        }
+        PlayButton::Bare => {
+            ui.painter().circle_filled(play_center, disc_r * press_scale, theme::glass(0.08));
+            theme::text()
+        }
+        PlayButton::Ghost => {
+            ui.painter().circle_filled(play_center, disc_r * press_scale, theme::glass(0.1));
+            ui.painter().circle_stroke(play_center, disc_r * press_scale, egui::Stroke::new(1.0, theme::glass(0.2)));
+            theme::text()
+        }
+        PlayButton::Accent => {
+            let a = app.accent_color();
+            ui.painter().circle_filled(play_center, disc_r * press_scale, a);
+            theme::on_fill(a)
+        }
+    };
+    let morph = theme::anim_bool(ui.ctx(), "mobile-play-morph", playing || app.buffering, 0.18);
+    if app.buffering {
+        let a = now as f32 * 6.0;
+        ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(
+            (0..20).map(|i| {
+                let t = a + i as f32 * 0.22;
+                play_center + vec2(t.cos(), t.sin()) * 8.5
+            })
+            .collect(),
+            egui::epaint::PathStroke::new(2.5, glyph),
+        )));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    } else if morph > 0.5 {
+        widgets::pause_bars(ui, play_center, 7.5 * (2.0 * morph - 1.0).max(0.4), glyph);
+    } else {
+        widgets::play_triangle(ui, play_center, 8.0 * (1.0 - 2.0 * morph).max(0.4), glyph);
+    }
+    if presp.clicked() {
+        app.toggle();
+    }
+
+    let next_r = Rect::from_center_size(pos2(row.right() - 18.0, cy), Vec2::splat(36.0));
+    let mut next_ui = ui.new_child(egui::UiBuilder::new().max_rect(next_r));
+    if icon_button(&mut next_ui, icon::SKIP_FORWARD, 20.0, crate::tr!("ui-next"), false).clicked() {
+        app.next();
     }
 }
 
