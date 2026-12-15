@@ -41,7 +41,7 @@ public class MediaPlaybackService extends Service {
     private AudioFocusRequest focusRequest;
     private boolean pausedByFocusLoss = false;
 
-    private String currentTitle = "ytm-rs";
+    private String currentTitle = "Dan Music";
     private String currentArtist = "";
     private boolean currentPlaying = false;
     private long currentPosMs = 0;
@@ -187,7 +187,7 @@ public class MediaPlaybackService extends Service {
             return;
         }
         MediaMetadata.Builder meta = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle.isEmpty() ? "ytm-rs" : currentTitle)
+                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle.isEmpty() ? "Dan Music" : currentTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist);
         if (currentDurationMs > 0) {
             meta.putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
@@ -226,7 +226,7 @@ public class MediaPlaybackService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
 
-        builder.setContentTitle(currentTitle.isEmpty() ? "ytm-rs" : currentTitle)
+        builder.setContentTitle(currentTitle.isEmpty() ? "Dan Music" : currentTitle)
                 .setContentText(currentArtist)
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setOngoing(currentPlaying)

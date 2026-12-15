@@ -331,7 +331,7 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
         stencil_buffer: 0,
         ..Default::default()
     };
-    options.viewport = egui::ViewportBuilder::default().with_title("YT Music");
+    options.viewport = egui::ViewportBuilder::default().with_title("Dan Music");
 
     if let Err(err) = eframe::run_native(
         "ytm-rs",

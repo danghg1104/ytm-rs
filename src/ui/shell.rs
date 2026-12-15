@@ -568,15 +568,14 @@ fn logo_in_bar(tb: &crate::preset::TopBarLook, rail: bool, row_w: f32) -> bool {
 fn logo_name(ui: &mut Ui, logo: &crate::preset::TopBarLook, accent: Color32) -> Rect {
     let c = if logo.logo_color.is_empty() { theme::text() } else { crate::preset::paint(&logo.logo_color, accent) };
     ui.spacing_mut().item_spacing.x = 0.0;
-    match logo.logo_text.rsplit_once(' ').filter(|_| !logo.logo_color2.is_empty()) {
-        Some((first, last)) => {
-            let r1 = ui.label(egui::RichText::new(format!("{first} ")).font(theme::bold(17.0)).color(c)).rect;
-            // The second colour is for dark pages.
-            let last_color = if theme::light() { theme::text() } else { crate::preset::paint(&logo.logo_color2, accent) };
-            let r2 = ui.label(egui::RichText::new(last).font(theme::bold(17.0)).color(last_color)).rect;
-            r1.union(r2)
-        }
-        None => ui.label(egui::RichText::new(&logo.logo_text).font(theme::bold(17.0)).color(c)).rect,
+    if !logo.logo_color2.is_empty() {
+        let r1 = ui.label(egui::RichText::new("Dan ").font(theme::bold(17.0)).color(c)).rect;
+        // The second colour is for dark pages.
+        let last_color = if theme::light() { theme::text() } else { crate::preset::paint(&logo.logo_color2, accent) };
+        let r2 = ui.label(egui::RichText::new("Music").font(theme::bold(17.0)).color(last_color)).rect;
+        r1.union(r2)
+    } else {
+        ui.label(egui::RichText::new("Dan Music").font(theme::bold(17.0)).color(c)).rect
     }
 }
 
@@ -618,23 +617,17 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             ui.add_space(8.0);
             ui.multiply_opacity(a);
         }
-        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 16.0, theme::RED);
-        ui.painter().circle_stroke(r.center(), 9.5, egui::Stroke::new(1.6, Color32::WHITE));
-        widgets::play_triangle(ui, r.center() + vec2(0.5, 0.0), 4.6, Color32::WHITE);
         if cfg!(target_os = "macos") {
             ui.multiply_opacity(a);
         }
-        ui.add_space(8.0);
         let logo = app.look().app.top_bar.clone();
         let text_r = if logo.logo_text.is_empty() {
-            ui.label(egui::RichText::new("Music").font(theme::bold(22.0)).color(theme::text())).rect
+            ui.label(egui::RichText::new("Dan Music").font(theme::bold(20.0)).color(theme::text())).rect
         } else {
             logo_name(ui, &logo, app.accent_color())
         };
         let clickable = !collapsed || cfg!(target_os = "macos");
-        let target = if collapsed { r } else { r.union(text_r) };
-        let resp = ui.interact(target, ui.scope_id().with("logo-home"), if clickable { Sense::click() } else { Sense::hover() });
+        let resp = ui.interact(text_r, ui.scope_id().with("logo-home"), if clickable { Sense::click() } else { Sense::hover() });
         let resp = named(resp, crate::tr!("settings-home"));
         let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
         if resp.clicked() {
