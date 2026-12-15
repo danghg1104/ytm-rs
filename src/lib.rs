@@ -313,6 +313,48 @@ fn create_ui_app(cc: &eframe::CreationContext<'_>) -> Result<Box<dyn eframe::App
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeText(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    text: jni::objects::JString<'_>,
+) {
+    media::on_ime_text(env, text);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeKey(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    key_code: jni::sys::jint,
+) {
+    media::on_ime_key(key_code);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_LoginActivity_nativeOnLoginDone(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    ok: jni::sys::jboolean,
+    value: jni::objects::JString<'_>,
+) {
+    media::on_login_done(env, ok, value);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_MediaPlaybackService_nativeOnMediaEvent(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    code: jni::sys::jint,
+    arg: jni::sys::jlong,
+) {
+    media::on_media_event(code, arg);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidApp) {
     media::init_android(&app);
     if let Some(path) = app.internal_data_path() {

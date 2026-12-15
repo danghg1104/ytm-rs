@@ -21,6 +21,10 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 
 public class YtmActivity extends NativeActivity {
+    static {
+        System.loadLibrary("ytm_rs");
+    }
+
     private static final int KEY_BACKSPACE = 1;
     private static final int KEY_ENTER = 2;
     private static final int KEY_TAB = 3;

@@ -145,12 +145,7 @@ fn push_ime_event(ev: egui::Event) {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeText(
-    mut env: jni::JNIEnv<'_>,
-    _class: JClass<'_>,
-    text: JString<'_>,
-) {
+pub fn on_ime_text(mut env: jni::JNIEnv<'_>, text: JString<'_>) {
     if let Ok(s) = env.get_string(&text) {
         let text: String = s.into();
         if !text.is_empty() {
@@ -159,13 +154,7 @@ pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeText(
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_grapedjuice_ytmrs_LoginActivity_nativeOnLoginDone(
-    mut env: jni::JNIEnv<'_>,
-    _class: JClass<'_>,
-    ok: jni::sys::jboolean,
-    value: JString<'_>,
-) {
+pub fn on_login_done(mut env: jni::JNIEnv<'_>, ok: jni::sys::jboolean, value: JString<'_>) {
     let text: String = env.get_string(&value).map(Into::into).unwrap_or_default();
     let outcome = if ok != 0 && !text.is_empty() {
         crate::login::Outcome::Cookie(text)
@@ -237,12 +226,7 @@ pub fn forget_login() {
     let _ = env.call_static_method(&cls, "forgetAll", "()V", &[]);
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeKey(
-    _env: jni::JNIEnv<'_>,
-    _class: JClass<'_>,
-    key_code: jint,
-) {
+pub fn on_ime_key(key_code: jint) {
     let key = match key_code {
         1 => egui::Key::Backspace,
         2 => egui::Key::Enter,
@@ -310,13 +294,7 @@ fn call_set_soft_input(show: bool) {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_grapedjuice_ytmrs_MediaPlaybackService_nativeOnMediaEvent(
-    _env: jni::JNIEnv<'_>,
-    _class: JClass<'_>,
-    code: jint,
-    arg: jlong,
-) {
+pub fn on_media_event(code: jint, arg: jlong) {
     let ev = match code {
         1 => MediaControlEvent::Play,
         2 => MediaControlEvent::Pause,

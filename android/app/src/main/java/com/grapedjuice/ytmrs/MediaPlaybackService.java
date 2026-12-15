@@ -18,6 +18,10 @@ import android.os.Build;
 import android.os.IBinder;
 
 public class MediaPlaybackService extends Service {
+    static {
+        System.loadLibrary("ytm_rs");
+    }
+
     private static final String CHANNEL_ID = "ytmrs_playback";
     private static final int NOTIFICATION_ID = 1001;
 

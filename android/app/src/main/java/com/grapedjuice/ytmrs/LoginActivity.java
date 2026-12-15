@@ -10,6 +10,10 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 public class LoginActivity extends Activity {
+    static {
+        System.loadLibrary("ytm_rs");
+    }
+
     public static final String EXTRA_SITE = "site";
     private static final String SITE_GOOGLE = "google";
     private static final String SITE_SPOTIFY = "spotify";
