@@ -236,7 +236,9 @@ fn entries(app: &App) -> Vec<Entry> {
         (true, false) => crate::tr!("jam-leave"),
     };
     add(Group::Actions, act(Act::Jam), jam, "", icon::USERS);
-    add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::HEADPHONES);
+    if !cfg!(target_os = "android") {
+        add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::HEADPHONES);
+    }
     if app.logged_in {
         add(Group::Actions, act(Act::NewPlaylist), crate::tr!("ui-new-playlist"), "", icon::LIST_PLUS);
     }

@@ -2944,6 +2944,8 @@ fn settings_search(app: &mut App, ui: &mut Ui) {
         widgets::icon_at(ui, x.center(), icon::X, 13.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
         if resp.clicked() {
             app.settings_query.clear();
+            #[cfg(target_os = "android")]
+            crate::media::reset_ime_buffer(ui.ctx());
             edit.request_focus();
         }
     } else if !edit.has_focus() {
@@ -2958,6 +2960,8 @@ fn settings_search(app: &mut App, ui: &mut Ui) {
     // Esc takes the focus from a text box: it clears this one too.
     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.settings_query.clear();
+        #[cfg(target_os = "android")]
+        crate::media::reset_ime_buffer(ui.ctx());
     }
 }
 
@@ -3287,12 +3291,14 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-output-device"), Some(desc), |ui| {
             play_on_picker(app, ui);
         });
-        divider(ui);
-        setting_row(ui, tr!("settings-pinned-devices"), Some(tr!("settings-pinned-devices-desc")), |ui| {
-            pinned_device_picker(app, ui, Slot::A);
-            ui.add_space(8.0);
-            pinned_device_picker(app, ui, Slot::B);
-        });
+        if !cfg!(target_os = "android") {
+            divider(ui);
+            setting_row(ui, tr!("settings-pinned-devices"), Some(tr!("settings-pinned-devices-desc")), |ui| {
+                pinned_device_picker(app, ui, Slot::A);
+                ui.add_space(8.0);
+                pinned_device_picker(app, ui, Slot::B);
+            });
+        }
         divider(ui);
         let label = tr!("settings-local-network");
         setting_row(ui, label, Some(tr!("settings-local-network-desc")), |ui| {

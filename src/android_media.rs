@@ -58,6 +58,9 @@ type EventSink = (Sender<MediaControlEvent>, Arc<dyn Fn() + Send + Sync>);
 static EVENT_SINK: OnceLock<Mutex<EventSink>> = OnceLock::new();
 static IME_QUEUE: Mutex<Vec<egui::Event>> = Mutex::new(Vec::new());
 static WAS_WANTS_IME: AtomicBool = AtomicBool::new(false);
+static LAST_FOCUS_ID: Mutex<Option<egui::Id>> = Mutex::new(None);
+static FORCE_CLEAR_IME: AtomicBool = AtomicBool::new(false);
+static DIRECT_AUDIO: OnceLock<Mutex<crate::audio::AudioHandle>> = OnceLock::new();
 static POINTER_UP: AtomicBool = AtomicBool::new(false);
 static BACK_PRESSED: AtomicBool = AtomicBool::new(false);
 static BACK_CAN_CONSUME: AtomicBool = AtomicBool::new(false);
@@ -472,17 +475,41 @@ pub fn drain_ime_events(raw: &mut egui::RawInput) {
     }
 }
 
+pub fn reset_ime_buffer(ctx: &egui::Context) {
+    FORCE_CLEAR_IME.store(true, Ordering::Relaxed);
+    ctx.request_repaint();
+}
+
+fn soft_input_action(wants: bool, prev: bool, tapped: bool, focus_changed: bool, forced_clear: bool) -> Option<(bool, bool)> {
+    if !wants && prev {
+        return Some((false, false));
+    }
+    let clear_buffer = !prev || focus_changed || forced_clear;
+    (wants && (tapped || clear_buffer)).then_some((true, clear_buffer))
+}
+
 pub fn sync_soft_input(ctx: &egui::Context) {
     let wants = ctx.egui_wants_keyboard_input();
+    let focus = wants.then(|| ctx.memory(|m| m.focused())).flatten();
+    let focus_changed = LAST_FOCUS_ID
+        .lock()
+        .map(|mut last| {
+            let changed = *last != focus;
+            *last = focus;
+            changed
+        })
+        .unwrap_or(false);
     let prev = WAS_WANTS_IME.swap(wants, Ordering::Relaxed);
     let tapped = POINTER_UP.swap(false, Ordering::Relaxed);
+    let forced_clear = FORCE_CLEAR_IME.swap(false, Ordering::Relaxed);
 
-    if (wants && !prev) || (wants && tapped) {
-        log::info!("ime: show wants={wants} prev={prev} tapped={tapped}");
-        call_set_soft_input(true, !prev);
-    } else if !wants && prev {
-        log::info!("ime: hide wants={wants} prev={prev} ime_px={}", IME_BOTTOM_PX.load(Ordering::Relaxed));
-        call_set_soft_input(false, false);
+    if let Some((show, clear_buffer)) = soft_input_action(wants, prev, tapped, focus_changed, forced_clear) {
+        if show {
+            log::info!("ime: show wants={wants} prev={prev} tapped={tapped} clear={clear_buffer}");
+        } else {
+            log::info!("ime: hide wants={wants} prev={prev} ime_px={}", IME_BOTTOM_PX.load(Ordering::Relaxed));
+        }
+        call_set_soft_input(show, clear_buffer);
     }
 }
 
@@ -512,6 +539,12 @@ fn call_set_soft_input(show: bool, clear_buffer: bool) {
 }
 
 pub fn on_media_event(code: jint, arg: jlong) {
+    if code == 8 {
+        if let Some(guard) = DIRECT_AUDIO.get().and_then(|m| m.lock().ok()) {
+            guard.set_ducked(arg != 0);
+        }
+        return;
+    }
     let ev = match code {
         1 => MediaControlEvent::Play,
         2 => MediaControlEvent::Pause,
@@ -534,7 +567,14 @@ pub fn on_media_event(code: jint, arg: jlong) {
 pub struct Direct;
 
 impl Direct {
-    pub fn new(_audio: crate::audio::AudioHandle) -> Self {
+    pub fn new(audio: crate::audio::AudioHandle) -> Self {
+        if let Some(existing) = DIRECT_AUDIO.get() {
+            if let Ok(mut guard) = existing.lock() {
+                *guard = audio;
+            }
+        } else {
+            let _ = DIRECT_AUDIO.set(Mutex::new(audio));
+        }
         Self
     }
 
@@ -705,4 +745,19 @@ pub fn seek_target(ev: &MediaControlEvent, _pos: Duration, len: Duration) -> Opt
 
 pub fn volume_from_os(v: f64) -> Option<f32> {
     v.is_finite().then(|| v.clamp(0.0, 1.0) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::soft_input_action;
+
+    #[test]
+    fn soft_input_action_resets_only_on_open_focus_switch_or_clear() {
+        assert_eq!(soft_input_action(true, false, false, true, false), Some((true, true)));
+        assert_eq!(soft_input_action(true, true, true, false, false), Some((true, false)));
+        assert_eq!(soft_input_action(true, true, false, false, true), Some((true, true)));
+        assert_eq!(soft_input_action(true, true, true, true, false), Some((true, true)));
+        assert_eq!(soft_input_action(true, true, false, false, false), None);
+        assert_eq!(soft_input_action(false, true, false, true, false), Some((false, false)));
+    }
 }

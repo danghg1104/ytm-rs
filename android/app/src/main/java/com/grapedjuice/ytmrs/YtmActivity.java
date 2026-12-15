@@ -312,7 +312,9 @@ public class YtmActivity extends NativeActivity {
                     ytm.suppressWatcher = false;
                 }
                 ytm.bridgeView.requestFocus();
-                imm.restartInput(ytm.bridgeView);
+                if (clearBuffer) {
+                    imm.restartInput(ytm.bridgeView);
+                }
                 if (!imm.showSoftInput(ytm.bridgeView, InputMethodManager.SHOW_IMPLICIT)) {
                     ytm.bridgeView.postDelayed(() -> {
                         ytm.bridgeView.requestFocus();

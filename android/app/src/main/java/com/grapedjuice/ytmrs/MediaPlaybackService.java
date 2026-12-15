@@ -51,6 +51,7 @@ public class MediaPlaybackService extends Service {
     private static final int EVENT_PREV = 5;
     private static final int EVENT_STOP = 6;
     private static final int EVENT_SEEK_TO = 7;
+    private static final int EVENT_DUCK = 8;
 
     private static native void nativeOnMediaEvent(int code, long arg);
 
@@ -139,16 +140,22 @@ public class MediaPlaybackService extends Service {
                     .build();
             focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(false)
                     .setOnAudioFocusChangeListener(focusChange -> {
                         if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
                             pausedByFocusLoss = false;
+                            safeDispatch(EVENT_DUCK, 0);
                             safeDispatch(EVENT_PAUSE, 0);
                         } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                            safeDispatch(EVENT_DUCK, 0);
                             if (currentPlaying) {
                                 pausedByFocusLoss = true;
                                 safeDispatch(EVENT_PAUSE, 0);
                             }
+                        } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                            safeDispatch(EVENT_DUCK, 1);
                         } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                            safeDispatch(EVENT_DUCK, 0);
                             if (pausedByFocusLoss) {
                                 pausedByFocusLoss = false;
                                 safeDispatch(EVENT_PLAY, 0);
@@ -207,6 +214,7 @@ public class MediaPlaybackService extends Service {
                 safeDispatch(EVENT_PREV, 0);
                 return START_STICKY;
             } else if (ACTION_STOP.equals(action)) {
+                safeDispatch(EVENT_DUCK, 0);
                 safeDispatch(EVENT_STOP, 0);
                 releaseWakeLock();
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -392,7 +400,7 @@ public class MediaPlaybackService extends Service {
 
         builder.setContentTitle(currentTitle.isEmpty() ? "Dan Music" : currentTitle)
                 .setContentText(currentArtist)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(R.drawable.ic_stat_dan_music)
                 .setOngoing(currentPlaying)
                 .setOnlyAlertOnce(true)
                 .setDeleteIntent(stopIntent)
@@ -442,6 +450,7 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        safeDispatch(EVENT_DUCK, 0);
         releaseWakeLock();
         if (noisyRegistered) {
             try {

@@ -134,6 +134,8 @@ pub struct AudioStatus {
     active_norm: AtomicU32,
     /// The volume slider follows loudness (cubic) rather than amplitude.
     log_volume: AtomicBool,
+    /// Temporarily lowered for OS audio focus ducking without changing the user's slider.
+    ducked: AtomicBool,
     /// Smoothed output loudness 0..1 (f32 bits), for audio-reactive visuals.
     level: AtomicU32,
     /// The visualizer's bars (see `spectrum`), measured only while it's on.
@@ -735,6 +737,13 @@ impl AudioHandle {
         self.send(AudioCmd::Volume(v));
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn set_ducked(&self, on: bool) {
+        if self.status.ducked.swap(on, Ordering::Relaxed) != on {
+            self.send(AudioCmd::Refresh);
+        }
+    }
+
     /// Takes effect at once, gliding there. `no_clip` turns everything down by the
     /// curve's highest boost, leaving room for it in loud songs.
     pub fn set_eq(&self, on: bool, gains: &eq::Gains, no_clip: bool) {
@@ -1028,8 +1037,13 @@ const HANDOFF_WAIT: Duration = Duration::from_secs(3);
 
 /// The players' share of the volume: the slider's, or nothing (full) while an AirPlay
 /// speaker plays, the slider then setting the speaker's own volume, which it changes at once.
+fn local_gain(status: &AudioStatus, v: f32) -> f32 {
+    let duck = if status.ducked.load(Ordering::Relaxed) { 0.25 } else { 1.0 };
+    slider_gain(status, v) * duck
+}
+
 fn bar_gain(status: &AudioStatus, output: &Output, v: f32) -> f32 {
-    if output.remote.is_some() { 1.0 } else { slider_gain(status, v) }
+    if output.remote.is_some() { 1.0 } else { local_gain(status, v) }
 }
 
 /// Gain for a volume slider position. Ears hear amplitude roughly logarithmically,
@@ -3451,6 +3465,20 @@ mod tests {
         assert!((audio.volume() - 0.5).abs() < 1e-6);
         audio.set_log_volume(false);
         assert!((audio.volume() - 0.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ducking_lowers_output_gain_without_mutating_saved_volume() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let audio = AudioHandle { tx, status: Arc::new(AudioStatus::default()) };
+        audio.set_volume(0.8);
+        assert!((local_gain(&audio.status, audio.volume()) - 0.8).abs() < 1e-6);
+        audio.set_ducked(true);
+        assert!((local_gain(&audio.status, audio.volume()) - 0.2).abs() < 1e-6);
+        assert!((audio.volume() - 0.8).abs() < 1e-6);
+        assert!((audio.own_volume() - 0.8).abs() < 1e-6);
+        audio.set_ducked(false);
+        assert!((local_gain(&audio.status, audio.volume()) - 0.8).abs() < 1e-6);
     }
 
     #[test]

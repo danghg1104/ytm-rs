@@ -1332,6 +1332,9 @@ impl Mini {
     /// normal size is the strip's shows the full layout squeezed into it. It waits for the
     /// size to hold a moment: at launch, a saved one too small is already being reset.
     fn grow_full(&mut self, ctx: &egui::Context, now: f64) {
+        if cfg!(target_os = "android") {
+            return;
+        }
         let size = ctx.content_rect().size();
         if !too_small(size) {
             self.small = None;
