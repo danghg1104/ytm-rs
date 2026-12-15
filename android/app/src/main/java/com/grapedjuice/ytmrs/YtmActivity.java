@@ -3,22 +3,22 @@ package com.grapedjuice.ytmrs;
 import android.app.Activity;
 import android.app.NativeActivity;
 import android.content.Context;
-import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
-import android.text.SpannableStringBuilder;
+import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.view.inputmethod.BaseInputConnection;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 
 public class YtmActivity extends NativeActivity {
     private static final int KEY_BACKSPACE = 1;
@@ -26,43 +26,150 @@ public class YtmActivity extends NativeActivity {
     private static final int KEY_TAB = 3;
     private static final int KEY_ESCAPE = 4;
 
-    private static native void nativeOnImePreedit(String text);
-    private static native void nativeOnImeCommit(String text);
-    private static native void nativeOnImeDelete(int beforeChars, int afterChars);
+    private static native void nativeOnImeText(String text);
     private static native void nativeOnImeKey(int keyCode);
 
-    private InputBridgeView bridgeView;
+    private EditText bridgeView;
+    private boolean suppressWatcher = false;
+    private String prevText = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().setBackgroundDrawable(new ColorDrawable(0xFF0C0C0C));
-        View content = findViewById(android.R.id.content);
-        if (content != null) {
-            content.setOnApplyWindowInsetsListener((v, insets) -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Insets bars = insets.getInsets(
-                            WindowInsets.Type.systemBars()
-                                    | WindowInsets.Type.displayCutout()
-                                    | WindowInsets.Type.ime()
-                    );
-                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                    return WindowInsets.CONSUMED;
-                } else {
-                    v.setPadding(
-                            insets.getSystemWindowInsetLeft(),
-                            insets.getSystemWindowInsetTop(),
-                            insets.getSystemWindowInsetRight(),
-                            insets.getSystemWindowInsetBottom()
-                    );
-                    return insets.consumeSystemWindowInsets();
-                }
-            });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
+            getWindow().setAttributes(lp);
         }
-        bridgeView = new InputBridgeView(this);
+        enableImmersiveFullscreen();
+
+        bridgeView = new EditText(this) {
+            @Override
+            public boolean onTouchEvent(MotionEvent event) {
+                return false;
+            }
+        };
+        bridgeView.setAlpha(0f);
+        bridgeView.setBackground(null);
+        bridgeView.setCursorVisible(false);
+        bridgeView.setSingleLine(true);
+        bridgeView.setFocusable(true);
+        bridgeView.setFocusableInTouchMode(true);
+        bridgeView.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL);
+        bridgeView.setImeOptions(
+                EditorInfo.IME_ACTION_SEARCH
+                        | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                        | EditorInfo.IME_FLAG_NO_FULLSCREEN
+        );
+
+        bridgeView.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (suppressWatcher) {
+                    return;
+                }
+                String next = s != null ? s.toString() : "";
+                dispatchDiff(prevText, next);
+                prevText = next;
+            }
+        });
+
+        bridgeView.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || actionId == EditorInfo.IME_ACTION_GO
+                    || actionId == EditorInfo.IME_ACTION_SEND
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                safeKey(KEY_ENTER);
+                setSoftInput(this, false);
+                return true;
+            }
+            return false;
+        });
+
+        bridgeView.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (keyCode == KeyEvent.KEYCODE_DEL && prevText.isEmpty()) {
+                    safeKey(KEY_BACKSPACE);
+                    return true;
+                } else if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                    safeKey(KEY_ENTER);
+                    setSoftInput(this, false);
+                    return true;
+                } else if (keyCode == KeyEvent.KEYCODE_TAB) {
+                    safeKey(KEY_TAB);
+                    return true;
+                } else if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    safeKey(KEY_ESCAPE);
+                    return true;
+                }
+            }
+            return false;
+        });
+
         addContentView(bridgeView, new ViewGroup.LayoutParams(1, 1));
-        if (content != null) {
-            content.requestApplyInsets();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            enableImmersiveFullscreen();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void enableImmersiveFullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            );
+        }
+    }
+
+    private void dispatchDiff(String oldStr, String newStr) {
+        int minLen = Math.min(oldStr.length(), newStr.length());
+        int prefixUtf16 = 0;
+        while (prefixUtf16 < minLen) {
+            int cp1 = oldStr.codePointAt(prefixUtf16);
+            int cp2 = newStr.codePointAt(prefixUtf16);
+            if (cp1 != cp2) {
+                break;
+            }
+            prefixUtf16 += Character.charCount(cp1);
+        }
+        int deleteChars = oldStr.codePointCount(prefixUtf16, oldStr.length());
+        for (int i = 0; i < deleteChars; i++) {
+            safeKey(KEY_BACKSPACE);
+        }
+        String insert = newStr.substring(prefixUtf16);
+        if (!insert.isEmpty()) {
+            if ("\n".equals(insert) || "\r\n".equals(insert)) {
+                safeKey(KEY_ENTER);
+            } else {
+                safeText(insert);
+            }
         }
     }
 
@@ -80,7 +187,10 @@ public class YtmActivity extends NativeActivity {
                 return;
             }
             if (show) {
-                ytm.bridgeView.resetBuffer();
+                ytm.suppressWatcher = true;
+                ytm.bridgeView.setText("");
+                ytm.prevText = "";
+                ytm.suppressWatcher = false;
                 ytm.bridgeView.requestFocus();
                 imm.restartInput(ytm.bridgeView);
                 if (!imm.showSoftInput(ytm.bridgeView, InputMethodManager.SHOW_IMPLICIT)) {
@@ -91,168 +201,14 @@ public class YtmActivity extends NativeActivity {
                 }
             } else {
                 imm.hideSoftInputFromWindow(ytm.bridgeView.getWindowToken(), 0);
+                ytm.enableImmersiveFullscreen();
             }
         });
     }
 
-    private static class InputBridgeView extends View {
-        private final SpannableStringBuilder editable = new SpannableStringBuilder();
-
-        InputBridgeView(Context context) {
-            super(context);
-            setFocusable(true);
-            setFocusableInTouchMode(true);
-            setClickable(false);
-            setAlpha(0f);
-        }
-
-        void resetBuffer() {
-            editable.clear();
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            return false;
-        }
-
-        @Override
-        public boolean onCheckIsTextEditor() {
-            return true;
-        }
-
-        @Override
-        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL;
-            outAttrs.imeOptions = EditorInfo.IME_ACTION_SEARCH
-                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                    | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-            return new BridgeInputConnection(this, editable);
-        }
-    }
-
-    private static class BridgeInputConnection extends BaseInputConnection {
-        private final SpannableStringBuilder editable;
-
-        BridgeInputConnection(View targetView, SpannableStringBuilder editable) {
-            super(targetView, true);
-            this.editable = editable;
-        }
-
-        @Override
-        public Editable getEditable() {
-            return editable;
-        }
-
-        private String activeComposing() {
-            int start = getComposingSpanStart(editable);
-            int end = getComposingSpanEnd(editable);
-            if (start >= 0 && end >= start && end <= editable.length()) {
-                return editable.subSequence(start, end).toString();
-            }
-            return "";
-        }
-
-        private void trimEditableIfIdle() {
-            if (getComposingSpanStart(editable) < 0 && editable.length() > 256) {
-                editable.delete(0, editable.length() - 128);
-            }
-        }
-
-        @Override
-        public boolean setComposingText(CharSequence text, int newCursorPosition) {
-            boolean ok = super.setComposingText(text, newCursorPosition);
-            safePreedit(activeComposing());
-            return ok;
-        }
-
-        @Override
-        public boolean commitText(CharSequence text, int newCursorPosition) {
-            boolean ok = super.commitText(text, newCursorPosition);
-            String s = text != null ? text.toString() : "";
-            if ("\n".equals(s) || "\r\n".equals(s)) {
-                safeKey(KEY_ENTER);
-            } else {
-                safeCommit(s);
-            }
-            trimEditableIfIdle();
-            return ok;
-        }
-
-        @Override
-        public boolean finishComposingText() {
-            String leftover = activeComposing();
-            boolean ok = super.finishComposingText();
-            if (!leftover.isEmpty()) {
-                safeCommit(leftover);
-            }
-            trimEditableIfIdle();
-            return ok;
-        }
-
-        @Override
-        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            boolean ok = super.deleteSurroundingText(beforeLength, afterLength);
-            if (beforeLength > 0 || afterLength > 0) {
-                safeDelete(Math.max(0, beforeLength), Math.max(0, afterLength));
-            }
-            return ok;
-        }
-
-        @Override
-        public boolean sendKeyEvent(KeyEvent event) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                int code = event.getKeyCode();
-                if (code == KeyEvent.KEYCODE_DEL) {
-                    if (editable.length() > 0) {
-                        editable.delete(editable.length() - 1, editable.length());
-                    }
-                    safeKey(KEY_BACKSPACE);
-                    return true;
-                } else if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                    safeKey(KEY_ENTER);
-                    return true;
-                } else if (code == KeyEvent.KEYCODE_TAB) {
-                    safeKey(KEY_TAB);
-                    return true;
-                } else if (code == KeyEvent.KEYCODE_ESCAPE) {
-                    safeKey(KEY_ESCAPE);
-                    return true;
-                }
-                int unicode = event.getUnicodeChar();
-                if (unicode > 0 && !Character.isISOControl(unicode)) {
-                    String s = new String(Character.toChars(unicode));
-                    editable.append(s);
-                    safeCommit(s);
-                    return true;
-                }
-            }
-            return super.sendKeyEvent(event);
-        }
-
-        @Override
-        public boolean performEditorAction(int editorAction) {
-            safeKey(KEY_ENTER);
-            return true;
-        }
-    }
-
-    private static void safePreedit(String text) {
+    private static void safeText(String text) {
         try {
-            nativeOnImePreedit(text != null ? text : "");
-        } catch (UnsatisfiedLinkError ignored) {
-        }
-    }
-
-    private static void safeCommit(String text) {
-        try {
-            nativeOnImeCommit(text != null ? text : "");
-        } catch (UnsatisfiedLinkError ignored) {
-        }
-    }
-
-    private static void safeDelete(int beforeChars, int afterChars) {
-        try {
-            nativeOnImeDelete(beforeChars, afterChars);
+            nativeOnImeText(text != null ? text : "");
         } catch (UnsatisfiedLinkError ignored) {
         }
     }

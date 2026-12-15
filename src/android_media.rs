@@ -48,6 +48,7 @@ struct JniState {
     context: GlobalRef,
     service_class: GlobalRef,
     activity_class: GlobalRef,
+    login_class: GlobalRef,
 }
 
 static JNI_STATE: OnceLock<JniState> = OnceLock::new();
@@ -57,6 +58,8 @@ static EVENT_SINK: OnceLock<Mutex<EventSink>> = OnceLock::new();
 static IME_QUEUE: Mutex<Vec<egui::Event>> = Mutex::new(Vec::new());
 static WAS_WANTS_IME: AtomicBool = AtomicBool::new(false);
 static POINTER_UP: AtomicBool = AtomicBool::new(false);
+type LoginCallback = Box<dyn FnOnce(crate::login::Outcome) + Send>;
+static LOGIN_CB: Mutex<Option<LoginCallback>> = Mutex::new(None);
 
 pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
     if JNI_STATE.get().is_some() {
@@ -66,7 +69,7 @@ pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
         log::warn!("android_media: failed to get JavaVM");
         return;
     };
-    let (context, service_class, activity_class) = {
+    let (context, service_class, activity_class, login_class) = {
         let Ok(mut env) = vm.attach_current_thread() else {
             log::warn!("android_media: failed to attach JNI thread");
             return;
@@ -108,9 +111,27 @@ pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
         let Ok(service_class) = env.new_global_ref(&cls_obj) else {
             return;
         };
-        (context, service_class, activity_class)
+        let Ok(login_name) = env.new_string("com.grapedjuice.ytmrs.LoginActivity") else {
+            return;
+        };
+        let Ok(login_cls) = env.call_method(
+            &loader_obj,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&login_name)],
+        ) else {
+            log::warn!("android_media: LoginActivity class not found");
+            return;
+        };
+        let Ok(login_obj) = login_cls.l() else {
+            return;
+        };
+        let Ok(login_class) = env.new_global_ref(&login_obj) else {
+            return;
+        };
+        (context, service_class, activity_class, login_class)
     };
-    let _ = JNI_STATE.set(JniState { vm, context, service_class, activity_class });
+    let _ = JNI_STATE.set(JniState { vm, context, service_class, activity_class, login_class });
 }
 
 fn push_ime_event(ev: egui::Event) {
@@ -125,43 +146,95 @@ fn push_ime_event(ev: egui::Event) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImePreedit(
+pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeText(
     mut env: jni::JNIEnv<'_>,
     _class: JClass<'_>,
     text: JString<'_>,
 ) {
     if let Ok(s) = env.get_string(&text) {
         let text: String = s.into();
-        push_ime_event(egui::Event::Ime(egui::ImeEvent::Preedit {
-            text,
-            active_range_chars: None,
-        }));
+        if !text.is_empty() {
+            push_ime_event(egui::Event::Text(text));
+        }
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeCommit(
+pub extern "system" fn Java_com_grapedjuice_ytmrs_LoginActivity_nativeOnLoginDone(
     mut env: jni::JNIEnv<'_>,
     _class: JClass<'_>,
-    text: JString<'_>,
+    ok: jni::sys::jboolean,
+    value: JString<'_>,
 ) {
-    if let Ok(s) = env.get_string(&text) {
-        let text: String = s.into();
-        push_ime_event(egui::Event::Ime(egui::ImeEvent::Commit(text)));
+    let text: String = env.get_string(&value).map(Into::into).unwrap_or_default();
+    let outcome = if ok != 0 && !text.is_empty() {
+        crate::login::Outcome::Cookie(text)
+    } else if !text.is_empty() {
+        crate::login::Outcome::Failed(text)
+    } else {
+        crate::login::Outcome::Cancelled
+    };
+    if let Ok(mut slot) = LOGIN_CB.lock()
+        && let Some(cb) = slot.take()
+    {
+        cb(outcome);
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_grapedjuice_ytmrs_YtmActivity_nativeOnImeDelete(
-    _env: jni::JNIEnv<'_>,
-    _class: JClass<'_>,
-    before_chars: jint,
-    after_chars: jint,
-) {
-    push_ime_event(egui::Event::Ime(egui::ImeEvent::DeleteSurrounding {
-        before_chars: before_chars.max(0) as usize,
-        after_chars: after_chars.max(0) as usize,
-    }));
+pub fn start_login(site: crate::login::Site, done: impl FnOnce(crate::login::Outcome) + Send + 'static) {
+    let Some(jni) = JNI_STATE.get() else {
+        done(crate::login::Outcome::Failed("Android activity unavailable".into()));
+        return;
+    };
+    if let Ok(mut slot) = LOGIN_CB.lock() {
+        *slot = Some(Box::new(done));
+    }
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        if let Ok(mut slot) = LOGIN_CB.lock()
+            && let Some(cb) = slot.take()
+        {
+            cb(crate::login::Outcome::Failed("JNI attach failed".into()));
+        }
+        return;
+    };
+    let site_str = match site {
+        crate::login::Site::Google => "google",
+        crate::login::Site::Spotify => "spotify",
+    };
+    let Ok(jsite) = env.new_string(site_str) else {
+        return;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.login_class.as_obj()) else {
+        return;
+    };
+    let cls = JClass::from(cls_obj);
+    if let Err(e) = env.call_static_method(
+        &cls,
+        "launch",
+        "(Landroid/app/Activity;Ljava/lang/String;)V",
+        &[JValue::Object(jni.context.as_obj()), JValue::Object(&jsite)],
+    ) {
+        log::warn!("android_media: LoginActivity.launch failed: {e}");
+        if let Ok(mut slot) = LOGIN_CB.lock()
+            && let Some(cb) = slot.take()
+        {
+            cb(crate::login::Outcome::Failed(format!("could not open sign-in: {e}")));
+        }
+    }
+}
+
+pub fn forget_login() {
+    let Some(jni) = JNI_STATE.get() else {
+        return;
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.login_class.as_obj()) else {
+        return;
+    };
+    let cls = JClass::from(cls_obj);
+    let _ = env.call_static_method(&cls, "forgetAll", "()V", &[]);
 }
 
 #[unsafe(no_mangle)]
@@ -210,12 +283,8 @@ pub fn sync_soft_input(ctx: &egui::Context) {
     let tapped = POINTER_UP.swap(false, Ordering::Relaxed);
 
     if (wants && !prev) || (wants && tapped) {
-        if !prev {
-            push_ime_event(egui::Event::Ime(egui::ImeEvent::Enabled));
-        }
         call_set_soft_input(true);
     } else if !wants && prev {
-        push_ime_event(egui::Event::Ime(egui::ImeEvent::Disabled));
         call_set_soft_input(false);
     }
 }

@@ -25,6 +25,10 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="com.grapedjuice.ytmrs.LoginActivity"
+            android:exported="false" />
+
         <service
             android:name="com.grapedjuice.ytmrs.MediaPlaybackService"
             android:exported="false"

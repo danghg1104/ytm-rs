@@ -73,11 +73,13 @@ mod login {
     pub const FLAG: &str = "--login";
     pub const SPOTIFY_FLAG: &str = "--login-spotify";
 
-    pub fn spawn(_site: Site, _profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) {
-        done(Outcome::Failed("Sign-in window is not available on Android yet".into()));
+    pub fn spawn(site: Site, _profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) {
+        crate::media::start_login(site, done);
     }
 
-    pub fn forget(_profile_dir: &Path) {}
+    pub fn forget(_profile_dir: &Path) {
+        crate::media::forget_login();
+    }
 }
 mod link;
 mod listenbrainz;
