@@ -2836,7 +2836,16 @@ impl eframe::App for App {
             // The top of the window, down to the search box's row: what's on it comes after.
             titlebar::drag_area_over_search(ui, egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), titlebar::HEIGHT)), "main");
         }
+        let mobile_portrait = cfg!(target_os = "android") && screen.width() < 600.0;
         let mut floating_slot = None;
+        if mobile_portrait && !self.fullscreen && !covered && !self.np_open {
+            egui::Panel::bottom("mobile_nav")
+                .resizable(false)
+                .exact_size(58.0)
+                .frame(egui::Frame::new().fill(theme::panel(0.92)))
+                .show_separator_line(false)
+                .show(ui, |ui| shell::mobile_nav_bar(self, ui));
+        }
         // While now playing is up or on its way, it's one sheet over the whole window, the
         // part under the player bar included. The bar then goes on a layer of its own, kept
         // just above it, so the sheet slides up behind the bar instead of over it.
@@ -2915,27 +2924,37 @@ impl eframe::App for App {
                     .outer_margin(egui::Margin { left: 10, right: 4, top: 10 + below, bottom: 10 })
                     .inner_margin(egui::Margin::symmetric(12, 14)),
             };
-            // As wide as it's drawn: the rail's width once collapsed.
-            let full_side = shell::sidebar_w(self, &ctx);
-            let collapse = shell::sidebar_collapse(self, &ctx);
-            let side_w = full_side - (full_side - shell::rail_w(self)) * collapse;
-            let side = egui::Panel::left("nav").resizable(false)
-                .exact_size(side_w)
-                .frame(side_frame)
-                .show_separator_line(false)
-                .show(ui, |ui| {
-                    if let (Some([a, px]), Some(bg)) = (app_style.nav_item.cover_tint.filter(|_| !light && !self.flat_bg), self.bg.as_ref()) {
-                        // The cover's blur showing through the top of the sidebar, fading out.
-                        let r = ui.max_rect().expand2(egui::vec2(14.0, 0.0));
-                        let band = egui::Rect::from_min_size(egui::pos2(r.left(), screen.top()), egui::vec2(r.width(), px));
-                        let b = &look.background;
-                        bg.paint(&ui.painter().with_clip_rect(band), screen, crate::shader::Params { time: 0.0, blend: 1.0, intensity: 0.0, saturation: b.saturation, dim: a, scale: b.scale, contrast: 1.0, dither: b.dither, rotate: 0.0, alpha: 1.0 });
-                        shell::vgradient(ui.painter(), band, Color32::TRANSPARENT, shell::base_color(self));
-                    }
-                    shell::sidebar(self, ui)
-                });
+            // As wide as it's drawn: the rail's width once collapsed (hidden on mobile portrait).
+            let (side, side_w, collapse, full_side, side_margin_right) = if mobile_portrait {
+                shell::sidebar_resize_settle(self, &ctx);
+                (None, 0.0, 1.0, 0.0, 0.0)
+            } else {
+                let full_side = shell::sidebar_w(self, &ctx);
+                let collapse = shell::sidebar_collapse(self, &ctx);
+                let side_w = full_side - (full_side - shell::rail_w(self)) * collapse;
+                let side = egui::Panel::left("nav").resizable(false)
+                    .exact_size(side_w)
+                    .frame(side_frame)
+                    .show_separator_line(false)
+                    .show(ui, |ui| {
+                        if let (Some([a, px]), Some(bg)) = (app_style.nav_item.cover_tint.filter(|_| !light && !self.flat_bg), self.bg.as_ref()) {
+                            // The cover's blur showing through the top of the sidebar, fading out.
+                            let r = ui.max_rect().expand2(egui::vec2(14.0, 0.0));
+                            let band = egui::Rect::from_min_size(egui::pos2(r.left(), screen.top()), egui::vec2(r.width(), px));
+                            let b = &look.background;
+                            bg.paint(&ui.painter().with_clip_rect(band), screen, crate::shader::Params { time: 0.0, blend: 1.0, intensity: 0.0, saturation: b.saturation, dim: a, scale: b.scale, contrast: 1.0, dither: b.dither, rotate: 0.0, alpha: 1.0 });
+                            shell::vgradient(ui.painter(), band, Color32::TRANSPARENT, shell::base_color(self));
+                        }
+                        shell::sidebar(self, ui)
+                    });
+                (Some(side), side_w, collapse, full_side, f32::from(side_frame.outer_margin.right))
+            };
             // Once it's all the way open, and Now Playing isn't over it: its edge drags.
-            if collapse < 0.01 && !shell::is_rail(self) && (np == 0.0 || shell::sidebar_resizing(&ctx)) {
+            if let Some(side) = &side
+                && collapse < 0.01
+                && !shell::is_rail(self)
+                && (np == 0.0 || shell::sidebar_resizing(&ctx))
+            {
                 shell::sidebar_resize_handle(self, &ctx, side.response.rect - side_frame.outer_margin);
             } else {
                 shell::sidebar_resize_settle(self, &ctx);
@@ -2971,8 +2990,13 @@ impl eframe::App for App {
                 }
             }
             let sheet = app_style.sheet.map_or((Color32::TRANSPARENT, 0), |[a, r]| (theme::glass(a), r as u8));
+            let central_margin = if mobile_portrait {
+                egui::Margin { left: 12, right: 12, top: titlebar::top_margin(10, 42.0), bottom: 0 }
+            } else {
+                egui::Margin { left: 28, right: 0, top: titlebar::top_margin(14, 42.0), bottom: 0 }
+            };
             let _content = egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(sheet.0).corner_radius(egui::CornerRadius { nw: sheet.1, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin { left: 28, right: 0, top: titlebar::top_margin(14, 42.0), bottom: 0 }))
+                .frame(egui::Frame::new().fill(sheet.0).corner_radius(egui::CornerRadius { nw: sheet.1, ne: 0, sw: 0, se: 0 }).inner_margin(central_margin))
                 .show(ui, |ui| {
                     let glass = crate::shader::glass_ready() && !light;
                     let under_top = glass && app_style.glass.top_bar.is_some();
@@ -3006,11 +3030,13 @@ impl eframe::App for App {
                     shell::top_bar(self, &mut row)
                 });
             #[cfg(target_os = "macos")]
-            {
-                let open_right = side.response.rect.left() + full_side - f32::from(side_frame.outer_margin.right);
+            if let Some(side) = &side {
+                let open_right = side.response.rect.left() + full_side - side_margin_right;
                 let r = titlebar::sidebar_button_rect(&ctx, open_right, _content.inner, collapse);
                 shell::macos_sidebar_button(self, ui, r);
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (full_side, side_margin_right);
         }
         if let Some(r) = floating_slot {
             let mut builder = egui::UiBuilder::new().max_rect(r);
@@ -3079,23 +3105,8 @@ impl eframe::App for App {
         #[cfg(target_os = "android")]
         {
             crate::media::drain_ime_events(raw);
-            let current_zoom = ctx.zoom_factor();
-            let native_ppp = raw
-                .viewports
-                .get(&egui::ViewportId::ROOT)
-                .and_then(|v| v.native_pixels_per_point)
-                .unwrap_or_else(|| ctx.pixels_per_point() / current_zoom.max(0.1));
-            if let Some(rect) = raw.screen_rect {
-                let phys_w = rect.width() * ctx.pixels_per_point();
-                let unzoomed_w = phys_w / native_ppp.max(0.5);
-                let target_zoom = if unzoomed_w < 700.0 {
-                    (unzoomed_w / 700.0).clamp(0.52, 1.0)
-                } else {
-                    1.0
-                };
-                if (current_zoom - target_zoom).abs() > 0.01 {
-                    ctx.set_zoom_factor(target_zoom);
-                }
+            if (ctx.zoom_factor() - 1.0).abs() > 0.01 {
+                ctx.set_zoom_factor(1.0);
             }
         }
         self.zoom = ctx.zoom_factor();
