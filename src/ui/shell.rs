@@ -1252,12 +1252,15 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         ui.add_space((36.0 + ui.spacing().item_spacing.x) * sidebar_collapse(app, ui.ctx()));
         let mobile_narrow = cfg!(target_os = "android") && ui.max_rect().width() < 520.0;
         let show_back = !cfg!(target_os = "android") || app.settings_open || app.page != Page::Home;
-        if show_back {
+        let back_rect = if show_back {
             let back = icon_button(ui, icon::CHEVRON_LEFT, 20.0, crate::tr!("nav-back"), false);
             if back.clicked() {
                 app.nav_back(ui.ctx());
             }
-        }
+            back.rect
+        } else {
+            Rect::NOTHING
+        };
         if !mobile_narrow {
             if icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
                 app.nav_forward();
@@ -1455,7 +1458,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
                 widgets::loader(ui);
             }
         });
-        back.rect
+        back_rect
     }).inner
 }
 
