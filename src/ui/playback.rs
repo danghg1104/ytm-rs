@@ -963,7 +963,7 @@ impl App {
     }
 
     /// What track gapless handoff should stage after the current song (`Queue::gapless_next`).
-    fn gapless_next(&self, repeat_one: bool) -> Option<&Track> {
+    pub(super) fn gapless_next(&self, repeat_one: bool) -> Option<&Track> {
         self.queue.gapless_next(repeat_one, &self.hidden_tracks)
     }
 

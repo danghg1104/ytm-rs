@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Rect, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 use super::widgets::{self, icon_button, menu_divider, named, text_at};
 use super::{Action, App, NpTab, Sleep, karaoke};
