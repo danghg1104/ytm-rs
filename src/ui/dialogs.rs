@@ -47,6 +47,7 @@ pub(super) struct MixEditor {
     pub(super) out_eq: crate::audio::EqTrim,
     pub(super) in_eq: crate::audio::EqTrim,
     pub(super) vocal_duck: bool,
+    pub(super) eq_open: bool,
     pub(super) has_saved: bool,
 }
 
@@ -105,6 +106,7 @@ impl MixEditor {
             out_eq,
             in_eq,
             vocal_duck,
+            eq_open: out_eq != crate::audio::EqTrim::default() || in_eq != crate::audio::EqTrim::default(),
             has_saved,
         }
     }
@@ -882,6 +884,16 @@ impl App {
                 ui.label(egui::RichText::new(parts.join(" · ")).font(theme::semibold(11.5)).color(status_color));
             }
 
+            ui.add_space(8.0);
+            paint_mix_waveform(
+                ui,
+                d,
+                self.mix_cache.get(&d.from_id),
+                self.mix_cache.get(&d.to_id),
+                check.bpm_a.or(check.bpm_b),
+                accent,
+            );
+
             if d.queue_pos.is_some() || d.has_saved {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -942,6 +954,28 @@ impl App {
                     }
                 }
             });
+
+            ui.add_space(12.0);
+            widgets::check(ui, &mut d.vocal_duck, crate::tr!("dialog-mix-vocal-duck"));
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if widgets::pill(ui, crate::tr!("dialog-mix-eq"), Some(theme::icon::SPARKLES), d.eq_open).clicked() {
+                    d.eq_open = !d.eq_open;
+                }
+                if (d.out_eq != crate::audio::EqTrim::default() || d.in_eq != crate::audio::EqTrim::default())
+                    && widgets::pill(ui, crate::tr!("dialog-mix-eq-reset"), None, false).clicked()
+                {
+                    d.out_eq = crate::audio::EqTrim::default();
+                    d.in_eq = crate::audio::EqTrim::default();
+                }
+            });
+            if d.eq_open {
+                ui.add_space(8.0);
+                mix_eq_group(ui, crate::tr!("dialog-mix-eq-out"), &mut d.out_eq, theme::text_dim());
+                ui.add_space(8.0);
+                mix_eq_group(ui, crate::tr!("dialog-mix-eq-in"), &mut d.in_eq, accent);
+            }
         });
 
         if cleared {
@@ -981,6 +1015,112 @@ impl App {
     }
 }
 
+/// Sample normalized amplitude (`0.0..=1.0`) for `t_sec` inside `[win_start, win_start + win_len]`,
+/// falling back to a smooth deterministic curve when waveform peaks are not yet analyzed.
+fn mix_waveform_peak(peaks: &[u8], win_start: f32, win_len: f32, t_sec: f32, seed: f32) -> f32 {
+    if !peaks.is_empty() && win_len > 0.1 && t_sec >= win_start && t_sec <= win_start + win_len {
+        let u = ((t_sec - win_start) / win_len).clamp(0.0, 1.0);
+        let idx = ((u * (peaks.len() - 1) as f32).round() as usize).min(peaks.len() - 1);
+        return (peaks[idx] as f32 / 255.0).clamp(0.08, 1.0);
+    }
+    let wave = 0.42 + 0.22 * (t_sec * 1.4 + seed).sin() + 0.12 * (t_sec * 3.1 - seed).cos();
+    wave.clamp(0.14, 0.85)
+}
+
+/// Draw a 2-layer waveform preview (outgoing top lane + incoming bottom lane) with a BPM bar/phrase grid.
+fn paint_mix_waveform(
+    ui: &mut Ui,
+    d: &MixEditor,
+    a: Option<&crate::audio::automix::TrackAnalysis>,
+    b: Option<&crate::audio::automix::TrackAnalysis>,
+    bpm: Option<f32>,
+    accent: Color32,
+) {
+    use egui::{Sense, Stroke, pos2, vec2};
+    const WINDOW_SECS: f32 = 24.0;
+    let w = ui.available_width().max(120.0);
+    let h = 76.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    ui.painter().rect_filled(rect, theme::corner(8.0), theme::glass(0.06));
+
+    let overlap_s = (d.duration_secs.clamp(1, 15) as f32).min(WINDOW_SECS - 4.0);
+    let overlap_frac = overlap_s / WINDOW_SECS;
+    let ov_left_t = 0.5 - overlap_frac * 0.5;
+    let ov_right_t = 0.5 + overlap_frac * 0.5;
+    let ov_rect = egui::Rect::from_min_max(
+        pos2(rect.left() + rect.width() * ov_left_t, rect.top() + 2.0),
+        pos2(rect.left() + rect.width() * ov_right_t, rect.bottom() - 2.0),
+    );
+    ui.painter().rect_filled(ov_rect, 4.0, theme::with_alpha(accent, 0.13));
+
+    // Bar & 4-bar phrase vertical ticks anchored across the 24s transition window.
+    for (frac, is_phrase) in crate::audio::automix::beat_grid_positions(bpm, WINDOW_SECS) {
+        let x = rect.left() + rect.width() * frac;
+        let alpha = if is_phrase { 0.34 } else { 0.11 };
+        ui.painter().vline(x, rect.top() + 4.0..=rect.bottom() - 4.0, Stroke::new(1.0, theme::with_alpha(Color32::WHITE, alpha)));
+    }
+
+    let lane_h = (rect.height() - 12.0) * 0.5;
+    let top_base = rect.top() + 5.0 + lane_h;
+    let bot_base = rect.bottom() - 5.0;
+    ui.painter().hline(rect.left() + 6.0..=rect.right() - 6.0, top_base + 1.0, Stroke::new(1.0, theme::glass(0.14)));
+
+    let a_end = if d.custom_out { d.mix_out_secs.min(d.from_duration_secs) } else { d.from_duration_secs } as f32;
+    let a_tail_start = (d.from_duration_secs as f32 - 30.0).max(0.0);
+    let a_tail_len = (d.from_duration_secs as f32 - a_tail_start).max(1.0);
+    let a_peaks = a.map(|t| t.tail_peaks.as_slice()).unwrap_or(&[]);
+    let b_peaks = b.map(|t| t.head_peaks.as_slice()).unwrap_or(&[]);
+    let b_in = d.mix_in_secs as f32;
+
+    let bars = ((rect.width() / 5.0).round() as usize).clamp(24, 64);
+    let step = (rect.width() - 12.0) / bars as f32;
+    let bar_w = (step * 0.64).max(1.5);
+    for i in 0..bars {
+        let frac = (i as f32 + 0.5) / bars as f32;
+        let x = rect.left() + 6.0 + (i as f32 + 0.5) * step;
+        // Upper lane: Track A ending at `ov_right_t`, fading through overlap.
+        if frac <= ov_right_t {
+            let t_a = a_end + (frac - ov_right_t) * WINDOW_SECS;
+            let amp = mix_waveform_peak(a_peaks, a_tail_start, a_tail_len, t_a, 0.3);
+            let fade = if frac < ov_left_t { 1.0 } else { ((ov_right_t - frac) / overlap_frac.max(0.01)).clamp(0.15, 1.0) };
+            let bh = (amp * lane_h * 0.9 * fade).max(2.0);
+            let bar_r = egui::Rect::from_center_size(pos2(x, top_base - bh * 0.5), vec2(bar_w, bh));
+            ui.painter().rect_filled(bar_r, 1.0, theme::with_alpha(theme::text(), 0.25 + 0.55 * fade));
+        }
+        // Lower lane: Track B entering at `ov_left_t`, ramping up through overlap.
+        if frac >= ov_left_t {
+            let t_b = b_in + (frac - ov_left_t) * WINDOW_SECS;
+            let amp = mix_waveform_peak(b_peaks, 0.0, 12.0, t_b, 1.9);
+            let fade = if frac > ov_right_t { 1.0 } else { ((frac - ov_left_t) / overlap_frac.max(0.01)).clamp(0.15, 1.0) };
+            let bh = (amp * lane_h * 0.9 * fade).max(2.0);
+            let bar_r = egui::Rect::from_center_size(pos2(x, bot_base - bh * 0.5), vec2(bar_w, bh));
+            ui.painter().rect_filled(bar_r, 1.0, theme::with_alpha(accent, 0.30 + 0.65 * fade));
+        }
+    }
+
+    // Crisp boundary lines framing the active overlap region.
+    ui.painter().vline(ov_rect.left(), ov_rect.top()..=ov_rect.bottom(), Stroke::new(1.5, accent));
+    ui.painter().vline(ov_rect.right(), ov_rect.top()..=ov_rect.bottom(), Stroke::new(1.5, theme::with_alpha(theme::text(), 0.65)));
+}
+
+/// Touch-friendly 3-band EQ trim group (`0..=150%`) for either outgoing or incoming track.
+fn mix_eq_group(ui: &mut Ui, title: &str, eq: &mut crate::audio::EqTrim, accent: Color32) {
+    ui.label(egui::RichText::new(title).font(theme::semibold(12.5)).color(theme::text_dim()));
+    ui.add_space(4.0);
+    for (label, band) in [
+        (crate::tr!("dialog-mix-low"), &mut eq.low),
+        (crate::tr!("dialog-mix-mid"), &mut eq.mid),
+        (crate::tr!("dialog-mix-high"), &mut eq.high),
+    ] {
+        ui.horizontal(|ui| {
+            ui.add_sized([46.0, 24.0], egui::Label::new(egui::RichText::new(label).font(theme::regular(12.0)).color(theme::text_dim())));
+            let mut val = u32::from(*band);
+            mix_u32_slider(ui, &mut val, 0..=150, |v| format!("{v}%"), accent);
+            *band = val.min(150) as u8;
+        });
+    }
+}
+
 /// Touch-friendly slider with `-` / `+` 1-step buttons on the ends for exact timing on phones.
 fn mix_u32_slider(ui: &mut Ui, val: &mut u32, range: std::ops::RangeInclusive<u32>, fmt: fn(u32) -> String, accent: Color32) {
     use egui::{Sense, pos2, vec2};
@@ -993,7 +1133,7 @@ fn mix_u32_slider(ui: &mut Ui, val: &mut u32, range: std::ops::RangeInclusive<u3
         }
         let val_text = fmt(*val);
         let text_w = 50.0;
-        let rail_w = (ui.available_width() - text_w - 44.0).max(80.0);
+        let rail_w = (ui.available_width() - text_w - 76.0).max(60.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(rail_w, 28.0), Sense::click_and_drag());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if (resp.dragged() || resp.clicked())
@@ -1955,6 +2095,7 @@ mod tests {
             out_eq: crate::audio::EqTrim::default(),
             in_eq: crate::audio::EqTrim::default(),
             vocal_duck: true,
+            eq_open: false,
             has_saved: false,
         };
         assert_eq!(editor.preview_seek_secs(), 170);
@@ -1966,5 +2107,12 @@ mod tests {
         editor.custom_out = false;
         assert_eq!(editor.preview_seek_secs(), 210);
         assert_eq!(editor.to_manual_mix().mix_out_ms, None);
+
+        // Analyzed peaks sample within range and deterministic fallback handles empty cache cleanly.
+        let peaks = [0u8, 255];
+        assert!((super::mix_waveform_peak(&peaks, 0.0, 10.0, 0.0, 0.0) - 0.08).abs() < 1e-4);
+        assert!((super::mix_waveform_peak(&peaks, 0.0, 10.0, 10.0, 0.0) - 1.0).abs() < 1e-4);
+        let fb = super::mix_waveform_peak(&[], 0.0, 10.0, 5.0, 0.5);
+        assert!((0.14..=0.85).contains(&fb));
     }
 }

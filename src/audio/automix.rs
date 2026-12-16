@@ -125,6 +125,35 @@ impl TrackAnalysis {
             self.energy
         };
     }
+
+    /// Compact badge label for playlist / queue rows (`"124 BPM · 8A"`).
+    pub fn badge(&self) -> Option<String> {
+        let bpm = self.bpm.filter(|b| b.is_finite() && *b > 0.0);
+        match (bpm, self.key) {
+            (Some(b), Some(k)) => Some(format!("{b:.0} BPM · {}", k.code())),
+            (Some(b), None) => Some(format!("{b:.0} BPM")),
+            (None, Some(k)) => Some(k.code()),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Normalized (`0.0..=1.0`) bar grid lines and 4-bar phrase markers across a timeline window (`window_secs`).
+pub fn beat_grid_positions(bpm: Option<f32>, window_secs: f32) -> Vec<(f32, bool)> {
+    let Some(bpm) = bpm.filter(|b| b.is_finite() && *b > 0.0) else {
+        return Vec::new();
+    };
+    if !window_secs.is_finite() || window_secs <= 0.5 {
+        return Vec::new();
+    }
+    let bar_secs = 240.0 / bpm;
+    let total_bars = (window_secs / bar_secs).floor() as usize;
+    (1..=total_bars.min(64))
+        .filter_map(|bar| {
+            let frac = (bar as f32 * bar_secs) / window_secs;
+            (frac > 0.01 && frac < 0.99).then_some((frac, bar % 4 == 0))
+        })
+        .collect()
 }
 
 pub const WAVEFORM_BINS: usize = 48;
@@ -1153,5 +1182,22 @@ mod tests {
         assert!(check.vocal_clash);
         assert_eq!(check.ideal_ms, 6000);
         assert!(check.score < 85 && check.score > 50);
+    }
+
+    #[test]
+    fn badge_and_beat_grid_format_correctly() {
+        let mut a = TrackAnalysis::default();
+        assert_eq!(a.badge(), None);
+        a.bpm = Some(128.0);
+        assert_eq!(a.badge().as_deref(), Some("128 BPM"));
+        a.key = Some(CamelotKey { number: 8, minor: true });
+        assert_eq!(a.badge().as_deref(), Some("128 BPM · 8A"));
+
+        // At 120 BPM (4/4), 1 bar = 2.0s; across a 16s window, bars 1..=7 sit at i/8 with bar 4 = phrase.
+        let grid = beat_grid_positions(Some(120.0), 16.0);
+        assert_eq!(grid.len(), 7);
+        assert!((grid[0].0 - 0.125).abs() < 1e-4 && !grid[0].1);
+        assert!((grid[3].0 - 0.5).abs() < 1e-4 && grid[3].1);
+        assert!(beat_grid_positions(None, 16.0).is_empty());
     }
 }

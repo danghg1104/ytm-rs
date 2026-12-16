@@ -3384,7 +3384,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
         let (editing, deleting) = (app.editing(), app.deleting().map(str::to_owned));
         let lists = &app.lists;
         let own_row = |e: &super::queue::Entry| e.row.clone().filter(|r| editing && super::collections::own_row_in(lists, deleting.as_deref(), r).is_some());
-        let (queue_state, liked, acts, has_current, drag, picked_click) = (&app.queue, &app.liked, &mut app.actions, app.queue.index.is_some(), &mut app.row_drag, &mut picked_click);
+        let (queue_state, liked, acts, has_current, drag, picked_click, mix_cache) = (&app.queue, &app.liked, &mut app.actions, app.queue.index.is_some(), &mut app.row_drag, &mut picked_click, &app.mix_cache);
         let queue = &queue_state.entries;
         // Songs can be dragged into another order, those played too, as in YouTube Music's
         // queue, and songs dragged in from other lists land where they're let go; in a jam,
@@ -3401,10 +3401,17 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 row_drag::grip_entry(ui, drag, list, i, entry);
             }
             let queue_remove = (!current && drag.is_none() && !picking).then_some(i);
-            // A jam's songs say who added them, and Smart shuffle's say so.
-            let added = match entry.jam.as_ref().and_then(|j| j.by.as_deref()) {
+            // A jam's songs say who added them, and Smart shuffle's say so; analyzed tracks append BPM · Camelot.
+            let base_added = match entry.jam.as_ref().and_then(|j| j.by.as_deref()) {
                 Some(name) => Some(crate::tr!("player-added-by", name = name)),
                 None => queue_state.is_mixed(&t.id).then(|| crate::tr!("settings-smart-shuffle").to_owned()),
+            };
+            let dj_badge = mix_cache.get(&t.id).and_then(crate::audio::automix::TrackAnalysis::badge);
+            let added = match (base_added, dj_badge) {
+                (Some(a), Some(b)) => Some(format!("{a} • {b}")),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
             };
             let remove = own_row(entry).map(widgets::PlaylistRemove::Queued);
             let o = widgets::RowOpts { current, added, remove, queue_remove, selected: picking.then(|| queue_state.sel.rows.contains(&i)), hidden: app.hidden_tracks.contains(&t.id), ..rows.opts(liked, t, None, false) };
