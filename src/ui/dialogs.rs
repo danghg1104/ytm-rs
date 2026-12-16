@@ -982,7 +982,7 @@ impl App {
             return true;
         }
         ui.add_space(18.0);
-        let (save, preview, cancel) = dialog_buttons(ui, crate::tr!("ui-save"), Some(crate::tr!("dialog-mix-preview")), true, accent);
+        let (save, preview, cancel) = dialog_buttons(ui, crate::tr!("settings-save"), Some(crate::tr!("dialog-mix-preview")), true, accent);
         if save {
             let mix = d.to_manual_mix();
             self.set_manual_mix(&d.from_id, &d.to_id, Some(mix));
