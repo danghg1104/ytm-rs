@@ -416,6 +416,8 @@ pub struct TrackMix {
     pub bpm: Option<f32>,
     /// RMS energy normalized into roughly 0..1.
     pub energy: f32,
+    /// Optional periodic beatgrid detected from the slice.
+    pub beat: Option<BeatGrid>,
 }
 
 /// Normalize a candidate tempo into the ergonomic DJ mixing octave `[70, 170]` BPM.
@@ -598,13 +600,13 @@ pub fn estimate_beatgrid(
 /// Inspect a `Tail` ring of RMS levels recorded over `window_secs` seconds.
 pub fn analyze_tail_levels(levels: &[f32], window_secs: f32) -> TrackMix {
     if levels.is_empty() || window_secs <= 0.0 {
-        return TrackMix { bpm: None, energy: 0.35 };
+        return TrackMix { bpm: None, energy: 0.35, beat: None };
     }
     let frame_hz = levels.len() as f32 / window_secs;
     let sum_sq: f32 = levels.iter().map(|&v| v * v).sum();
     let energy = (sum_sq / levels.len() as f32).sqrt().clamp(0.0, 1.0);
     let bpm = estimate_bpm_from_envelope(levels, frame_hz);
-    TrackMix { bpm, energy }
+    TrackMix { bpm, energy, beat: None }
 }
 
 /// Pick a Spotify-style smart cue-in point from an RMS intro envelope (`frame_hz`):
@@ -663,8 +665,11 @@ pub fn detect_smart_cue_in(shared: &Arc<Shared>, max_scan: Duration) -> (Duratio
     let max_samples = ((max_scan.as_secs_f64() * sr as f64) as usize).saturating_mul(ch);
 
     let mut frame_levels = Vec::with_capacity(900);
+    let mut mono = Vec::with_capacity(max_samples / ch + 16);
     let mut block_sq = 0.0f64;
     let mut block_count = 0usize;
+    let mut frame_sum = 0.0f32;
+    let mut frame_ch = 0usize;
     for s in decoder.take(max_samples) {
         let f = f64::from(s);
         block_sq += f * f;
@@ -673,6 +678,13 @@ pub fn detect_smart_cue_in(shared: &Arc<Shared>, max_scan: Duration) -> (Duratio
             frame_levels.push((block_sq / block_count as f64).sqrt() as f32);
             block_sq = 0.0;
             block_count = 0;
+        }
+        frame_sum += s;
+        frame_ch += 1;
+        if frame_ch >= ch {
+            mono.push(frame_sum / ch as f32);
+            frame_sum = 0.0;
+            frame_ch = 0;
         }
     }
     if frame_levels.is_empty() {
@@ -685,7 +697,15 @@ pub fn detect_smart_cue_in(shared: &Arc<Shared>, max_scan: Duration) -> (Duratio
     } else {
         &frame_levels[..]
     };
-    let mix = (tail.len() >= 45).then(|| analyze_tail_levels(tail, tail.len() as f32 / 50.0));
+    let beat = estimate_beatgrid(&mono, sr as u32, &frame_levels, 50.0, 0);
+    let mix = (tail.len() >= 45).then(|| {
+        let mut m = analyze_tail_levels(tail, tail.len() as f32 / 50.0);
+        if let Some(g) = beat {
+            m.bpm = Some(g.bpm);
+            m.beat = Some(g);
+        }
+        m
+    });
     (cue, mix)
 }
 
@@ -839,6 +859,32 @@ pub fn tempo_match_ratio(out_bpm: Option<f32>, in_bpm: Option<f32>) -> f32 {
         best.clamp(0.92, 1.08)
     } else {
         1.0
+    }
+}
+
+/// Compute a phase-locked cue-in timestamp (`>= base_in_ms`) for the incoming track so its kick
+/// beats align with the outgoing track's beat phase at `out_mix_start_ms` within `max_shift_ms`.
+pub fn phase_align_offset_ms(
+    out_grid: Option<BeatGrid>,
+    out_mix_start_ms: u32,
+    in_grid: Option<BeatGrid>,
+    base_in_ms: u32,
+    max_shift_ms: u32,
+) -> u32 {
+    let (Some(og), Some(ig)) = (out_grid, in_grid) else {
+        return base_in_ms;
+    };
+    if og.beat_ms <= 50.0 || ig.beat_ms <= 50.0 || og.confidence < 18 || ig.confidence < 18 {
+        return base_in_ms;
+    }
+    let out_phase = (f64::from(out_mix_start_ms) - f64::from(og.first_beat_ms)).rem_euclid(f64::from(og.beat_ms));
+    let target_in_phase = (out_phase / f64::from(og.beat_ms)) * f64::from(ig.beat_ms);
+    let in_phase = (f64::from(base_in_ms) - f64::from(ig.first_beat_ms)).rem_euclid(f64::from(ig.beat_ms));
+    let shift = (target_in_phase - in_phase).rem_euclid(f64::from(ig.beat_ms)).round() as u32;
+    if shift <= max_shift_ms {
+        base_in_ms.saturating_add(shift)
+    } else {
+        base_in_ms
     }
 }
 
@@ -1394,5 +1440,18 @@ mod tests {
         env.extend(std::iter::repeat_n(0.55, 700)); // 14.0s main drop
         let cue = smart_cue_in_from_envelope(&env, 50.0, 30.0).as_secs_f32();
         assert!((15.6..=16.1).contains(&cue), "expected cue near 16s drop, got {cue}");
+    }
+
+    #[test]
+    fn phase_align_offset_locks_kick_beats_to_exact_millisecond() {
+        let og = BeatGrid { bpm: 120.0, first_beat_ms: 0, beat_ms: 500.0, confidence: 80 };
+        let ig = BeatGrid { bpm: 120.0, first_beat_ms: 50, beat_ms: 500.0, confidence: 80 };
+        // Track A starts mixing at 180_200 ms (200ms after beat). Track B's first kick is at 50ms.
+        // Entering at 250ms puts Track B 200ms after its 50ms beat -> next beats hit at +300ms simultaneously!
+        assert_eq!(phase_align_offset_ms(Some(og), 180_200, Some(ig), 0, 1200), 250);
+        // When shift exceeds max_shift_ms, leaves base_in_ms untouched.
+        assert_eq!(phase_align_offset_ms(Some(og), 180_200, Some(ig), 0, 100), 0);
+        // Missing grid falls back cleanly.
+        assert_eq!(phase_align_offset_ms(None, 180_200, Some(ig), 300, 1200), 300);
     }
 }

@@ -1035,12 +1035,10 @@ impl App {
         self.mix_cache.entry(track_id).or_default().merge_from(analysis, head);
     }
 
-    /// Stage the next track's decoder ahead of the current song's end for gapless handoff.
+    /// Stage the next track's decoder ahead of the current song's end for gapless or crossfade handoff.
     pub(super) fn stage_next(&mut self, after: u64) {
-        if after != self.generation || !self.gapless || self.crossfade || self.jam.guest() || !self.audio.status.started(after) {
-            return;
-        }
-        if self.upcoming_mix_state().is_some_and(|(_, _, s)| s.is_some()) {
+        let wants_mix = self.crossfade || self.upcoming_mix_state().is_some_and(|(_, _, s)| s.is_some());
+        if after != self.generation || (!self.gapless && !wants_mix) || self.jam.guest() || !self.audio.status.started(after) {
             return;
         }
         // A-B repeat goes back before the end: no next song to fetch on every pass.
@@ -1071,8 +1069,8 @@ impl App {
         let Some(staged) = &self.staged else { return };
         let repeat_one = self.repeats_one();
         let expected = self.gapless_next(repeat_one);
-        let matches = self.gapless
-            && !self.crossfade
+        let wants_mix = self.crossfade || self.upcoming_mix_state().is_some_and(|(_, _, s)| s.is_some());
+        let matches = (self.gapless || wants_mix)
             && !self.jam.guest()
             && staged.after == self.generation
             && staged.repeat_one == repeat_one
@@ -1120,7 +1118,10 @@ impl App {
             return;
         };
         // The staged song is never a hidden one (`gapless_next`, `sync_staged`): the queue
-        // steps onto what the audio now plays.
+        // steps onto what the audio now plays. Preserve outgoing cover for dual-cover mix UI.
+        if self.audio.status.mix_progress().is_some() {
+            self.transition_from_thumbs = self.current().map(|t| t.thumbs.clone());
+        }
         if !staged.repeat_one && !self.queue.advance() {
             self.stop_untracked_gapless();
             return;

@@ -2978,7 +2978,8 @@ impl Backend {
                     // so the real-time callback never stalls on the network at handoff.
                     let song_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
                     let tempo = Box::new(crate::audio::tempo::Tempo::new(decoder, this.audio.status.speed_arc(), std::time::Duration::ZERO, song_ms.clone()));
-                    shared2.warm_head(std::time::Duration::from_secs(1));
+                    let warm_secs = if this.audio.status.crossfade_ms.load(Ordering::Relaxed) > 0 { 8 } else { 1 };
+                    shared2.warm_head(std::time::Duration::from_secs(warm_secs));
                     if valid() {
                         this.audio.send(AudioCmd::QueueNext { after, generation, tempo, song_ms, shared: shared2, fallback_duration_ms });
                     } else {

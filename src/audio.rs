@@ -1085,6 +1085,16 @@ struct Fading {
     outro: bool,
     /// Estimated BPM from the outgoing track's tail (for AutoMix phrase & tempo matching).
     tail_bpm: Option<f32>,
+    /// Periodic kick beatgrid from the outgoing track's tail (for phase-locked entry).
+    tail_beat: Option<automix::BeatGrid>,
+    /// Outgoing track timestamp (ms) when the crossfade boundary started.
+    mix_start_ms: u32,
+}
+
+/// Next track pre-opened & warmed in RAM for zero-latency dual-deck crossfade handoff.
+struct StagedCrossfade {
+    generation: u64,
+    shared: Arc<Shared>,
 }
 
 /// A song queued right behind the playing one in `player` for gapless handoff.
@@ -1127,6 +1137,7 @@ struct Tail {
 struct ScannedTail {
     tail: Tail,
     bpm: Option<f32>,
+    beat: Option<automix::BeatGrid>,
 }
 
 /// How much of a song's end is looked at for where its music ends.
@@ -1169,7 +1180,7 @@ impl Tail {
         let (dbs, rms, mono) = levels_rms_and_mono(&mut d, ch, rate);
         let tail = Self::measure(&dbs, TAIL_WINDOW);
         let analysis = automix::analyze_tail_full(&rms, &mono, rate, TAIL_WINDOW, from);
-        Some((ScannedTail { tail, bpm: analysis.bpm }, analysis))
+        Some((ScannedTail { tail, bpm: analysis.bpm, beat: analysis.tail_beat }, analysis))
     }
 
     /// It's fading out by itself through at least half of what's `left` of its music.
@@ -1809,7 +1820,7 @@ fn put_in<S: rodio::Source + Send + 'static>(player: &mut Player, mixer: &Mixer,
         // Its own `norm`: a volume change sets a fading song's from its `shared`, none here,
         // which would turn the playing one's normalization off.
         let norm = Arc::new(AtomicU32::new(norm.load(Ordering::Relaxed)));
-        fading.push(Fading { player: old, shared: None, norm, out: old_out, mix_eq: Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS)), waiting: None, outro: false, tail_bpm: None });
+        fading.push(Fading { player: old, shared: None, norm, out: old_out, mix_eq: Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS)), waiting: None, outro: false, tail_bpm: None, tail_beat: None, mix_start_ms: 0 });
     }
 }
 
@@ -2218,6 +2229,8 @@ fn run(
     let mut fading: Vec<Fading> = Vec::new();
     // Next song queued right behind the current one in `player` for gapless playback.
     let mut queued: Option<Queued> = None;
+    // Next song pre-opened & warmed in RAM for zero-latency dual-deck crossfade handoff.
+    let mut staged_mix_deck: Option<StagedCrossfade> = None;
     // Whether `Ending` (crossfade) or `PrepareNext` (gapless) went out for this generation.
     let mut ending_sent = false;
     let mut prepare_sent = false;
@@ -2246,12 +2259,15 @@ fn run(
     // keeps an already-started entry so its pending `GaplessStarted` message still promotes it.
     // Its download goes on: the backend still holds it, to play from when that song is
     // skipped to or staged again, and cancels it once it's moot.
-    let clear_queued = |queued: &mut Option<Queued>, prepare_sent: &mut bool, discard: bool| -> bool {
+    let clear_queued = |queued: &mut Option<Queued>, staged_mix_deck: &mut Option<StagedCrossfade>, prepare_sent: &mut bool, discard: bool| -> bool {
         status.staged_gen.store(0, Ordering::Release);
         *prepare_sent = false;
-        let Some(q) = queued.as_ref() else { return false };
+        let dropped_mix = staged_mix_deck.take().map(|st| {
+            st.shared.cancel();
+        }).is_some();
+        let Some(q) = queued.as_ref() else { return dropped_mix };
         if !discard && q.started.load(Ordering::Acquire) {
-            return false;
+            return dropped_mix;
         }
         q.cancelled.store(true, Ordering::Release);
         queued.take();
@@ -2325,7 +2341,7 @@ fn run(
                     let _ = events.send(AudioEvent::Error(crate::tr!("audio-no-device").to_owned()));
                     wake();
                 }
-                clear_queued(&mut queued, &mut prepare_sent, true);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, true);
                 clear(&mut player, &output);
                 // A song asked for while paused plays. What was fading out under the paused
                 // one goes, rather than come back up.
@@ -2363,10 +2379,36 @@ fn run(
                 let (lead, head_mix) = if at.is_zero() && !s.feed && has_waiting {
                     let (ch, rate) = (rodio::Source::channels(&decoder).get() as usize, rodio::Source::sample_rate(&decoder).get());
                     let avail = s.head_in_memory().saturating_sub(LEAD_MARGIN);
-                    if matches!(style, CrossfadeStyle::AutoMix | CrossfadeStyle::FilterSweep) {
+                    let out_wait = fading.iter().find(|f| f.waiting.is_some());
+                    let out_grid = out_wait.and_then(|f| f.tail_beat);
+                    let out_mix_start_ms = out_wait.map_or(0, |f| f.mix_start_ms);
+                    let manual_in_ms = staged_mix.map_or(0, |m| m.mix_in_ms);
+                    if manual_in_ms > 0 {
+                        let in_grid = if style == CrossfadeStyle::AutoMix && avail >= Duration::from_secs(5) {
+                            automix::analyze_head_full(&s, avail.min(Duration::from_secs(24))).and_then(|a| a.head_beat)
+                        } else {
+                            None
+                        };
+                        let aligned_ms = if style == CrossfadeStyle::AutoMix {
+                            automix::phase_align_offset_ms(out_grid, out_mix_start_ms, in_grid, manual_in_ms, 1200)
+                        } else {
+                            manual_in_ms
+                        };
+                        let skipped = skip_exact(&mut decoder, ch, rate, Duration::from_millis(u64::from(aligned_ms)));
+                        let hmix = in_grid.map(|g| automix::TrackMix { bpm: Some(g.bpm), energy: 0.5, beat: Some(g) });
+                        (skipped, hmix)
+                    } else if matches!(style, CrossfadeStyle::AutoMix | CrossfadeStyle::FilterSweep) {
                         let limit = avail.min(MAX_SMART_LEAD);
                         let (smart_cue, hmix) = automix::detect_smart_cue_in(&s, limit);
-                        (skip_exact(&mut decoder, ch, rate, smart_cue), hmix)
+                        let base_ms = smart_cue.as_millis() as u32;
+                        let in_grid = hmix.and_then(|m| m.beat);
+                        let aligned_ms = if style == CrossfadeStyle::AutoMix {
+                            automix::phase_align_offset_ms(out_grid, out_mix_start_ms, in_grid, base_ms, 1200)
+                        } else {
+                            base_ms
+                        };
+                        let skipped = skip_exact(&mut decoder, ch, rate, Duration::from_millis(u64::from(aligned_ms)));
+                        (skipped, hmix)
                     } else {
                         (skip_lead_db(&mut decoder, ch, rate, avail.min(MAX_LEAD), SILENT_DB), None)
                     }
@@ -2464,13 +2506,15 @@ fn run(
                 }
             }
             Ok(AudioCmd::QueueNext { after, generation, tempo: next_tempo, song_ms: next_song_ms, shared: s, fallback_duration_ms }) => {
+                let wants_crossfade = current_next_mix.is_some_and(|m| m.duration_ms > 0) || status.crossfade_ms.load(Ordering::Relaxed) > 0;
                 let prev_failed = (after == current
                     && current != 0
                     && status.staged_gen.load(Ordering::Acquire) == generation
                     && !player.empty()
-                    && status.gapless.load(Ordering::Relaxed)
+                    && (wants_crossfade || status.gapless.load(Ordering::Relaxed))
                     && !status.hushed.load(Ordering::Relaxed)
-                    && queued.is_none())
+                    && queued.is_none()
+                    && staged_mix_deck.is_none())
                     .then(|| shared.as_ref().map(|c| c.failed_flag()))
                     .flatten();
                 let Some(prev_failed) = prev_failed else {
@@ -2479,17 +2523,23 @@ fn run(
                     }
                     continue;
                 };
-                let gain = norm_gain(&status, Some(&s));
-                let (next_fade_out, next_norm) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(gain.to_bits())));
-                let (cancelled, started) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-                let gate = GaplessGate { generation, cancelled: cancelled.clone(), prev_failed, started: started.clone(), tx: tx.clone() };
-                player.append(Meter::new(*next_tempo, status.clone(), 0, next_fade_out.clone()).with_norm(next_norm.clone()).with_gate(gate));
-                log::debug!("audio: queued gapless generation {generation} behind {after} (norm {gain:.3})");
-                queued = Some(Queued { generation, shared: s, fallback_duration_ms, fade_out: next_fade_out, song_ms: next_song_ms, norm: next_norm, cancelled, started });
+                if wants_crossfade {
+                    drop(next_tempo);
+                    staged_mix_deck = Some(StagedCrossfade { generation, shared: s });
+                    log::debug!("audio: pre-staged dual-deck crossfade generation {generation} behind {after}");
+                } else {
+                    let gain = norm_gain(&status, Some(&s));
+                    let (next_fade_out, next_norm) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(gain.to_bits())));
+                    let (cancelled, started) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+                    let gate = GaplessGate { generation, cancelled: cancelled.clone(), prev_failed, started: started.clone(), tx: tx.clone() };
+                    player.append(Meter::new(*next_tempo, status.clone(), 0, next_fade_out.clone()).with_norm(next_norm.clone()).with_gate(gate));
+                    log::debug!("audio: queued gapless generation {generation} behind {after} (norm {gain:.3})");
+                    queued = Some(Queued { generation, shared: s, fallback_duration_ms, fade_out: next_fade_out, song_ms: next_song_ms, norm: next_norm, cancelled, started });
+                }
             }
             Ok(AudioCmd::ClearNext) => {
-                if clear_queued(&mut queued, &mut prepare_sent, false) {
-                    log::debug!("audio: cleared queued gapless track");
+                if clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, false) {
+                    log::debug!("audio: cleared queued/staged next track");
                 }
             }
             Ok(AudioCmd::GaplessStarted(generation)) => {
@@ -2572,7 +2622,7 @@ fn run(
                 log::debug!("audio: pause at {:?}, the speaker pausing itself", song_pos(&song_ms));
                 // As any pause: the next song chained behind for gapless doesn't start, nor
                 // is it staged again until playing resumes (`hushed`).
-                clear_queued(&mut queued, &mut prepare_sent, false);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, false);
                 status.hushed.store(true, Ordering::Relaxed);
                 output.remote.as_ref().inspect(|a| a.pause());
                 held = true;
@@ -2587,7 +2637,7 @@ fn run(
                 log::debug!("audio: pause at {:?}", song_pos(&song_ms));
                 // Cancel any unstarted or in-flight gapless track so pausing near the end
                 // can't start the next song; resuming re-stages it if still near the end.
-                clear_queued(&mut queued, &mut prepare_sent, false);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, false);
                 // Fade out first; the players pause once it's done (below). Another pause
                 // meanwhile (the media controls' and the window's) doesn't put that off.
                 // With the fade off, it's over in a few ms.
@@ -2645,26 +2695,27 @@ fn run(
                     && fading.iter().all(|f| f.player.empty()) =>
             {
                 // Cancel any staged gapless track before handing the old player over to fade out.
-                clear_queued(&mut queued, &mut prepare_sent, true);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, true);
                 pending_mix = current_next_mix;
                 // Keeps playing at full volume until the next song starts (see `Start`).
                 // Left: of its music, in real time, at the speed it's playing.
                 let scanned = tail_known(&tail);
                 let (pos, known) = (song_pos(&song_ms), scanned.map(|s| s.tail));
                 let tail_bpm = scanned.and_then(|s| s.bpm);
+                let tail_beat = scanned.and_then(|s| s.beat);
                 let end = effective_mix_end(length, known, pending_mix);
                 let left = end.map(|e| e.saturating_sub(pos).div_f32(status.speed()));
                 let outro = known.zip(end).is_some_and(|(t, e)| t.outro(e.saturating_sub(pos)));
                 log::debug!("audio: handing off from generation {current}, {left:?} left (ends {known:?}, bpm {tail_bpm:?}, in its outro: {outro})");
                 let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), left)), outro, tail_bpm });
+                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), left)), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32 });
                 current = 0;
                 prepared_seek = Prepared::default();
                 status.playing.store(false, Ordering::Relaxed);
                 status.set_position(0);
             }
             Ok(cmd @ (AudioCmd::Stop | AudioCmd::Handoff)) => {
-                clear_queued(&mut queued, &mut prepare_sent, true);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, true);
                 pending_mix = None;
                 status.mix_duration_ms.store(0, Ordering::Relaxed);
                 let cast = match &output.remote {
@@ -2695,7 +2746,7 @@ fn run(
                     if current != 0 && !player.is_paused() && !player.empty() {
                         fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: None, outro: false, tail_bpm: None });
+                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: None, outro: false, tail_bpm: None, tail_beat: None, mix_start_ms: 0 });
                     } else {
                         clear(&mut player, &output);
                     }
@@ -2724,7 +2775,7 @@ fn run(
                 }
                 // Silence before the seek isn't silence after it (a hidden track's start).
                 quiet_from = None;
-                clear_queued(&mut queued, &mut prepare_sent, false);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, false);
                 // Back from the end (an A-B loop going round, say): the crossfade into the
                 // next song is due again when it gets there.
                 ending_sent = false;
@@ -2817,7 +2868,7 @@ fn run(
                 // unplugging headphones does, rather than carry on out of the speakers.
                 if output.device != was && !player.is_paused() && (current != 0 || !fading.is_empty()) {
                     log::info!("audio: output device gone, pausing");
-                    clear_queued(&mut queued, &mut prepare_sent, false);
+                    clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, false);
                     status.hushed.store(true, Ordering::Relaxed);
                     status.silence();
                     pause_at = None;
@@ -3058,18 +3109,46 @@ fn run(
                 && pos + crossfade >= end
             {
                 ending_sent = true;
-                let _ = events.send(AudioEvent::Ending { generation: current });
-                wake();
+                if let Some(staged) = staged_mix_deck.take()
+                    && !player.is_paused()
+                    && !player.empty()
+                    && fading.iter().all(|f| f.player.empty())
+                    && status.wanted_gen.compare_exchange(current, staged.generation, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+                {
+                    if let Ok(decoder) = stream::decoder(staged.shared.clone(), false) {
+                        let _ = status.staged_gen.compare_exchange(staged.generation, 0, Ordering::AcqRel, Ordering::Relaxed);
+                        pending_mix = current_next_mix;
+                        let scanned = tail_known(&tail);
+                        let (known, tail_bpm, tail_beat) = (scanned.map(|s| s.tail), scanned.and_then(|s| s.bpm), scanned.and_then(|s| s.beat));
+                        let left = end.saturating_sub(pos).div_f32(status.speed());
+                        let outro = known.is_some_and(|t| t.outro(end.saturating_sub(pos)));
+                        let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
+                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), Some(left))), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32 });
+                        current = 0;
+                        prepared_seek = Prepared::default();
+                        let _ = tx.send(AudioCmd::Start { generation: staged.generation, decoder, shared: staged.shared, at: Duration::ZERO });
+                        let _ = events.send(AudioEvent::GaplessAdvanced { generation: staged.generation });
+                        wake();
+                    } else {
+                        staged.shared.cancel();
+                        let _ = events.send(AudioEvent::Ending { generation: current });
+                        wake();
+                    }
+                } else {
+                    let _ = events.send(AudioEvent::Ending { generation: current });
+                    wake();
+                }
             }
-            // Stage the next song's decoder ahead of the end so it chains sample-accurately.
-            let stage_before = GAPLESS_STAGE_BEFORE.mul_f32(status.speed());
+            // Stage the next song's decoder ahead of the end for zero-latency gapless or dual-deck crossfade.
+            let stage_before = crossfade + GAPLESS_STAGE_BEFORE.mul_f32(status.speed());
+            let stage_target = if fades { effective_mix_end(length, tail_known(&tail).map(|s| s.tail), current_next_mix).or(length) } else { length };
             if !prepare_sent
                 && queued.is_none()
-                && crossfade.is_zero()
-                && status.gapless.load(Ordering::Relaxed)
+                && staged_mix_deck.is_none()
+                && (fades || status.gapless.load(Ordering::Relaxed))
                 && !status.stop_at_end.load(Ordering::Relaxed)
                 && !status.hushed.load(Ordering::Relaxed)
-                && let Some(d) = length
+                && let Some(d) = stage_target
                 && pos + stage_before >= d
                 && shared.as_ref().is_some_and(|s| s.error().is_none() && !s.feed)
             {
@@ -3647,6 +3726,8 @@ mod tests {
             waiting: Some((Instant::now(), Some(Duration::from_secs(left)))),
             outro,
             tail_bpm: None,
+            tail_beat: None,
+            mix_start_ms: 0,
         };
         // (Less a moment: the time since the handoff.)
         let about = |ms: u32| ms - 100..=ms;
