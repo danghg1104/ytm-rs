@@ -368,6 +368,14 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         fullscreen_progress(app, ui, ui.ctx().content_rect(), look.now_playing.fullscreen_progress_px);
     }
     np_content(app, ui, content, &track, video.as_ref(), video_lyrics, no_lyrics, now);
+    if app.jam.active() {
+        if !app.fullscreen {
+            let bar = Rect::from_min_max(pos2(content.left(), (content.bottom() - 42.0).max(content.top())), content.max);
+            let mut jui = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            super::jam::reaction_bar(app, &mut jui);
+        }
+        super::jam::draw_floating_reactions(app, ui, content);
+    }
     // A song gets the switch too once its music video is found (or is playing).
     if switch {
         song_video_switch(app, ui, header);
@@ -2269,6 +2277,20 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
         .filter(|l| !hide_break_only || !l.lines.iter().all(|x| x.instrumental));
     if let Some(lyrics) = chosen {
         let panel = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 4.0));
+        let panel = if cfg!(target_os = "android") || !app.fullscreen {
+            let bar = Rect::from_min_max(panel.min, pos2(panel.right(), (panel.top() + 34.0).min(panel.bottom())));
+            let rest = Rect::from_min_max(pos2(panel.left(), bar.bottom()), panel.max);
+            let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            let lang = crate::i18n::lyrics_name(&app.lyric_prefs.target);
+            let label = crate::tr!("player-bilingual", language = lang.as_ref());
+            if widgets::default_chip(&mut bui, &label, app.show_trans).clicked() {
+                app.show_trans = !app.show_trans;
+                app.lyric_view.reset();
+            }
+            rest
+        } else {
+            panel
+        };
         if lyrics.sync == Sync::None {
             plain_lyrics(app, ui, panel, &id, lyrics);
         } else {
@@ -2456,7 +2478,9 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
 }
 
 fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics) {
+    let translate = app.show_trans && !app.lyric_prefs.skips_translation(lyrics.language.as_deref());
     let extras = matching_extras(app.lyrics_extras.as_ref(), id, lyrics, &app.lyric_prefs.target);
+    let (_, trans) = decorations(false, translate, &app.lyric_prefs.target, app.lyrics_extras.as_ref(), id, lyrics);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let mut copied = None;
     egui::ScrollArea::vertical().id_salt("plain-lyrics").auto_shrink(false).show(&mut child, |ui| {
@@ -2486,6 +2510,21 @@ fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyric
             };
             if let Some(c) = karaoke::copy_menu(&resp, lyrics, i) {
                 copied = Some(c);
+            }
+            if let Some(t_line) = trans.get(i).and_then(|t| *t) {
+                let t_size = (size * 0.68).max(13.0);
+                let t_font = theme::lyric_font_for(&style.font, crate::preset::Weight::Medium, t_size, t_line);
+                let t_color = theme::with_alpha(Color32::WHITE, 0.58);
+                ui.add_space(2.0);
+                if crate::bidi::has_rtl(t_line) {
+                    let width = ui.available_width();
+                    let g = super::widgets::galley_wrapped(ui, t_line, t_font, t_color, width, usize::MAX);
+                    let (r, _) = ui.allocate_exact_size(vec2(width, g.size().y), Sense::hover());
+                    let x = if crate::bidi::rtl_base(t_line) { r.right() - g.size().x } else { r.left() };
+                    ui.painter().galley(pos2(x, r.top()), g, t_color);
+                } else {
+                    ui.label(egui::RichText::new(t_line).font(t_font).color(t_color));
+                }
             }
             ui.add_space(size * 0.25);
         }
@@ -3041,5 +3080,25 @@ mod tests {
         assert_eq!(h_single, h_split);
         assert!(c_split.top() >= h_split.bottom() + 40.0);
         assert!(c_split.top() > c_single.top());
+    }
+
+    #[test]
+    fn bilingual_decorations_resolve_shipped_translations() {
+        let lyrics = crate::lyrics::Lyrics {
+            provider: crate::lyrics::Provider::YoutubePlain,
+            sync: crate::lyrics::Sync::None,
+            lines: vec![crate::lyrics::Line {
+                text: "Hello".into(),
+                translations: vec![("vi".into(), "Xin chào".into())],
+                ..Default::default()
+            }],
+            language: Some("en".into()),
+            songwriters: Vec::new(),
+            unison: None,
+        };
+        let (_, trans) = super::decorations(false, true, "vi", None, "vid1", &lyrics);
+        assert_eq!(trans, vec![Some("Xin chào")]);
+        let (_, trans_off) = super::decorations(false, false, "vi", None, "vid1", &lyrics);
+        assert_eq!(trans_off, vec![None]);
     }
 }

@@ -48,6 +48,7 @@ player-lyrics-later = Lời bài hát sau (+0,1 s)
 player-lyrics-earlier = Lời bài hát trước đó (−0,1 s)
 player-timing-reset = Thời điểm viết lời của bài hát này. Bấm đúp để đặt lại.
 player-translation-language = Bản dịch · { $language }
+player-bilingual = Song ngữ ({ $language })
 player-nothing-playing = Không có gì đang phát
 player-full-window = Toàn bộ cửa sổ
 player-more = Thêm

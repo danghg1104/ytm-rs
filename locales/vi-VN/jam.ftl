@@ -63,3 +63,5 @@ jam-queue-limit = Hàng đợi của bạn đã đầy ({ $count }). Thêm một
 jam-explicit-skipped = Đã thêm bài hát tục tĩu { $name }
 jam-guest-added = { $name } đã thêm “{ $title }”
 jam-guest-queued-next = { $name } xếp hàng tiếp theo “{ $title }”
+jam-reactions = Thả cảm xúc trực tiếp
+jam-reactions-desc = Nhấn biểu tượng cảm xúc để cùng hò reo đồng bộ theo thời gian thực trong phòng nghe chung.

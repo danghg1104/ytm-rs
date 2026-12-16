@@ -12,7 +12,7 @@ use super::queue::{Entry, Queue};
 use super::widgets::{icon_at, pill};
 use super::{Action, App, Page};
 use crate::audio::AudioCmd;
-use crate::jam::{Cmd, Event, GuestCap, Jam, Member, QueueEntry, RoomState, Tick};
+use crate::jam::{Cmd, Event, GuestCap, Jam, Member, QueueEntry, REACTIONS, Reaction, RoomState, Tick, is_reaction};
 use crate::model::{Target, Track};
 use crate::theme::{self, icon};
 
@@ -93,6 +93,11 @@ pub struct Session {
     load_ms: u64,
     /// Steps of the YTM_JAM_SCRIPT dev hook already run.
     script_done: usize,
+    /// Live emoji reactions floating across Now Playing & Jam, plus host broadcast buffer.
+    reactions: Vec<(Reaction, Instant)>,
+    seen_reactions: std::collections::VecDeque<u64>,
+    next_reaction_id: u64,
+    reactions_dirty: bool,
 }
 
 impl Session {
@@ -303,10 +308,55 @@ pub fn tick(app: &mut App) {
     if !app.jam.welcomed || app.jam.reconnecting {
         return;
     }
+    let cutoff = Instant::now() - Duration::from_secs(4);
+    app.jam.reactions.retain(|(_, at)| *at >= cutoff);
     if app.jam.is_host() {
         host_send(app);
     } else {
         guest_follow(app);
+    }
+}
+
+fn ingest_reactions(s: &mut Session, list: &[Reaction]) {
+    let now = Instant::now();
+    for r in list {
+        if !is_reaction(&r.emoji) || s.seen_reactions.contains(&r.id) {
+            continue;
+        }
+        s.seen_reactions.push_back(r.id);
+        while s.seen_reactions.len() > 64 {
+            s.seen_reactions.pop_front();
+        }
+        if !s.reactions.iter().any(|(existing, _)| existing.id == r.id) {
+            s.reactions.push((r.clone(), now));
+        }
+    }
+}
+
+fn push_host_reaction(s: &mut Session, from: String, emoji: String) {
+    if !is_reaction(&emoji) {
+        return;
+    }
+    s.next_reaction_id = s.next_reaction_id.wrapping_add(1).max(1);
+    let r = Reaction { id: s.next_reaction_id, from, emoji };
+    ingest_reactions(s, std::slice::from_ref(&r));
+    s.reactions_dirty = true;
+}
+
+/// Send an emoji reaction to the active Jam room (immediate local pop + room broadcast).
+pub fn send_reaction(app: &mut App, emoji: &str) {
+    if !is_reaction(emoji) || !app.jam.active() {
+        return;
+    }
+    let name = if app.jam.name.trim().is_empty() {
+        app.account_name.as_deref().unwrap_or("You").to_owned()
+    } else {
+        app.jam.name.trim().to_owned()
+    };
+    if app.jam.is_host() {
+        push_host_reaction(&mut app.jam, name, emoji.to_owned());
+    } else if let Some(c) = &app.jam.conn {
+        c.request(Cmd::React { emoji: emoji.to_owned() });
     }
 }
 
@@ -358,6 +408,7 @@ fn on_event(app: &mut App, e: Event) {
             if s.is_host() {
                 return;
             }
+            ingest_reactions(s, &t.reactions);
             app.jam.last = Some((t, at));
             sync(app);
         }
@@ -407,7 +458,16 @@ fn host_tick(app: &App) -> (std::ops::Range<usize>, Tick, u64) {
     playing.hash(&mut h);
     app.generation.hash(&mut h);
     app.jam.guest_waiting.hash(&mut h);
-    (from..to, Tick { vid, pos: pos.as_millis() as u64, playing }, h.finish() | 1)
+    let cutoff = Instant::now() - Duration::from_secs(4);
+    let reactions: Vec<Reaction> = app
+        .jam
+        .reactions
+        .iter()
+        .filter(|(_, at)| *at >= cutoff)
+        .map(|(r, _)| r.clone())
+        .take(12)
+        .collect();
+    (from..to, Tick { vid, pos: pos.as_millis() as u64, playing, reactions }, h.finish() | 1)
 }
 
 fn host_state(rows: &[Entry], index: usize, tick: &Tick, guest_waiting: GuestCap, play_now: bool) -> RoomState {
@@ -457,8 +517,9 @@ fn host_send(app: &mut App) {
     // A seek: the position moved away from where it should be.
     let expected = sent.position_at(*at).as_millis() as i64;
     let jumped = (expected - tick.pos as i64).abs() > 1500;
-    if jumped || (tick.playing && at.elapsed() >= TICK_EVERY) {
-        log::debug!("jam: sending tick at {} ms", tick.pos);
+    let dirty = std::mem::take(&mut s.reactions_dirty);
+    if dirty || jumped || (tick.playing && at.elapsed() >= TICK_EVERY) {
+        log::debug!("jam: sending tick at {} ms ({} reactions)", tick.pos, tick.reactions.len());
         conn.send_tick(&tick);
         s.sent = Some((tick, now));
     }
@@ -579,6 +640,7 @@ fn host_request(app: &mut App, from: String, name: String, cmd: Cmd) {
                 app.play_current();
             }
         }
+        Cmd::React { emoji } => push_host_reaction(&mut app.jam, name, emoji),
     }
 }
 
@@ -776,7 +838,7 @@ fn set_control(app: &mut App, on: bool, queue: bool) {
 // ----------------------------------------------------------------------- guest
 
 fn apply_state(app: &mut App, state: RoomState, at: Instant) {
-    let tick = Tick { vid: state.vid.clone(), pos: state.pos, playing: state.playing };
+    let tick = Tick { vid: state.vid.clone(), pos: state.pos, playing: state.playing, reactions: Vec::new() };
     app.queue_source = None;
     app.queue_list = None;
     app.queue.fill = None;
@@ -1184,6 +1246,15 @@ fn room(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    settings_card(ui, |ui| {
+        ui.add_space(10.0);
+        ui.label(RichText::new(crate::tr!("jam-reactions")).font(theme::semibold(14.5)).color(theme::text()));
+        ui.label(RichText::new(crate::tr!("jam-reactions-desc")).font(theme::regular(12.5)).color(theme::text_dim()));
+        ui.add_space(6.0);
+        reaction_bar(app, ui);
+        ui.add_space(10.0);
+    });
+
     let n = app.jam.members.len();
     section_label(ui, crate::tr!("jam-people"), Some(&crate::tr!("jam-listening-count", count = n)));
     settings_card(ui, |ui| {
@@ -1200,6 +1271,66 @@ fn room(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(6.0);
     });
+    let panel_rect = ui.min_rect();
+    draw_floating_reactions(app, ui, panel_rect);
+}
+
+/// Interactive row of live reaction emojis while in a Jam room.
+pub fn reaction_bar(app: &mut App, ui: &mut Ui) {
+    if !app.jam.active() {
+        return;
+    }
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for emoji in REACTIONS {
+            let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 32.0), Sense::click());
+            let fill = if resp.hovered() { theme::glass(0.18) } else { theme::glass(0.08) };
+            ui.painter().rect_filled(rect, 16.0, fill);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, emoji, theme::regular(17.0), theme::text());
+            if resp.clicked() {
+                picked = Some(emoji);
+            }
+        }
+    });
+    if let Some(emoji) = picked {
+        send_reaction(app, emoji);
+    }
+}
+
+/// Renders animated floating reactions across `area` for everyone in the Jam room.
+pub fn draw_floating_reactions(app: &App, ui: &Ui, area: egui::Rect) {
+    if app.jam.reactions.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let mut any = false;
+    let painter = ui.painter().with_clip_rect(area);
+    for (idx, (r, at)) in app.jam.reactions.iter().enumerate() {
+        let elapsed = now.saturating_duration_since(*at).as_secs_f32();
+        if elapsed > 2.8 {
+            continue;
+        }
+        any = true;
+        let t = (elapsed / 2.8).clamp(0.0, 1.0);
+        let alpha = if t < 0.15 { t / 0.15 } else { (1.0 - (t - 0.15) / 0.85).clamp(0.0, 1.0) };
+        let lane = ((r.id as usize + idx) % 5) as f32;
+        let x = area.right() - 28.0 - lane * 46.0 - (elapsed * 3.0).sin() * 8.0;
+        let y = area.bottom() - 48.0 - t * (area.height() * 0.45).min(220.0);
+        let label = if r.from.is_empty() {
+            r.emoji.clone()
+        } else {
+            format!("{} {}", r.emoji, r.from)
+        };
+        let galley = super::widgets::galley(ui, &label, theme::semibold(14.0), theme::with_alpha(theme::text(), alpha), 150.0);
+        let badge = egui::Rect::from_center_size(pos2(x.max(area.left() + 80.0), y), galley.size() + vec2(18.0, 10.0));
+        painter.rect_filled(badge, badge.height() * 0.5, theme::with_alpha(theme::surface_fill(), 0.85 * alpha));
+        painter.rect_stroke(badge, badge.height() * 0.5, egui::Stroke::new(1.0, theme::with_alpha(app.accent, 0.45 * alpha)), egui::StrokeKind::Inside);
+        painter.galley(badge.center() - galley.size() * 0.5, galley, theme::with_alpha(theme::text(), alpha));
+    }
+    if any {
+        ui.ctx().request_repaint();
+    }
 }
 
 fn draw_qr(ui: &mut Ui, qr: &crate::qr::Qr, box_px: f32) {
@@ -1253,7 +1384,7 @@ mod order_tests {
             Entry::from(song.clone()),
             Entry::new(song.clone(), Some(b.clone())),
         ];
-        let tick = Tick { vid: song.id.clone(), pos: 0, playing: true };
+        let tick = Tick { vid: song.id.clone(), pos: 0, playing: true, reactions: Vec::new() };
         let state = host_state(&entries, 0, &tick, GuestCap::default(), false);
         assert_eq!(state.queue, vec![song; 3]);
         let wire = serde_json::to_vec(&state).unwrap();
@@ -1331,7 +1462,7 @@ mod cap_tests {
 
     #[test]
     fn the_hosts_cap_reaches_guests_including_unlimited() {
-        let tick = Tick { vid: "dQw4w9WgXcQ".into(), pos: 0, playing: true };
+        let tick = Tick { vid: "dQw4w9WgXcQ".into(), pos: 0, playing: true, reactions: Vec::new() };
         for cap in [GuestCap::songs(5), GuestCap::songs(20), GuestCap::UNLIMITED] {
             let wire = serde_json::to_string(&host_state(&[], 0, &tick, cap, false)).unwrap();
             assert_eq!(serde_json::from_str::<RoomState>(&wire).unwrap().guest_waiting, cap, "{wire}");
@@ -1590,7 +1721,7 @@ mod play_now_tests {
 
     #[test]
     fn play_now_goes_out_with_the_room_state_and_older_hosts_read_as_off() {
-        let tick = Tick { vid: "dQw4w9WgXcQ".into(), pos: 0, playing: true };
+        let tick = Tick { vid: "dQw4w9WgXcQ".into(), pos: 0, playing: true, reactions: Vec::new() };
         let entries = [Entry::from(song("dQw4w9WgXcQ"))];
         for on in [true, false] {
             let wire = serde_json::to_string(&host_state(&entries, 0, &tick, GuestCap::default(), on)).unwrap();
@@ -1625,6 +1756,27 @@ mod play_now_tests {
         // The state says on, but the host has since turned adding off.
         guest.play_now = true;
         assert!(!guest.plays_now());
+        // State says on, but host turned adding off.
         assert!(adds(&play_cmd(&guest, Some("other"), song("new"), false), "new"));
+    }
+
+    #[test]
+    fn jam_reactions_round_trip_and_deduplicate() {
+        let mut s = Session::default();
+        push_host_reaction(&mut s, "Dan".into(), "🔥".into());
+        push_host_reaction(&mut s, "Dan".into(), "not-allowed".into());
+        assert_eq!(s.reactions.len(), 1);
+        assert_eq!(s.reactions[0].0.emoji, "🔥");
+        assert!(s.reactions_dirty);
+
+        // Ingesting the same ID again ignores duplicates.
+        let r = s.reactions[0].0.clone();
+        ingest_reactions(&mut s, std::slice::from_ref(&r));
+        assert_eq!(s.reactions.len(), 1);
+
+        let tick = Tick { vid: "dQw4w9WgXcQ".into(), pos: 1000, playing: true, reactions: vec![r.clone()] };
+        let wire = serde_json::to_string(&tick).unwrap();
+        let back: Tick = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back.reactions, vec![r]);
     }
 }

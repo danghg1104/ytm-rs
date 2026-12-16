@@ -131,12 +131,28 @@ impl Default for GuestCap {
     }
 }
 
+/// Allowed live reaction emojis in Jam rooms (validated on receive).
+pub const REACTIONS: [&str; 6] = ["❤️", "🔥", "👏", "🤩", "🥹", "🎵"];
+
+pub fn is_reaction(emoji: &str) -> bool {
+    REACTIONS.contains(&emoji)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub id: u64,
+    pub from: String,
+    pub emoji: String,
+}
+
 /// Where playback is, without the queue (the host's periodic heartbeat).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tick {
     pub vid: String,
     pub pos: u64,
     pub playing: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
 }
 
 impl Tick {
@@ -163,12 +179,13 @@ pub enum Cmd {
     Prev,
     Seek { pos: u64 },
     Jump { index: usize },
+    React { emoji: String },
 }
 
 impl Cmd {
     /// Only allowed while the host lets everyone control playback.
     pub fn is_control(&self) -> bool {
-        !matches!(self, Cmd::Add { .. } | Cmd::Next { .. })
+        !matches!(self, Cmd::Add { .. } | Cmd::Next { .. } | Cmd::React { .. })
     }
 }
 
@@ -313,8 +330,18 @@ impl In {
                 In::Welcome { you, host, control, queue, members, state, tick, now }
             }
             In::State(s) => In::State(Stamped { v: s.v.checked()?, ts: s.ts }),
+            In::Tick(mut s) => {
+                s.v.reactions.retain(|r| is_reaction(&r.emoji) && r.from.chars().count() <= 40);
+                In::Tick(s)
+            }
             In::Req { from, name, cmd: Cmd::Add { track } } => In::Req { from, name, cmd: Cmd::Add { track: peer_track(track)? } },
             In::Req { from, name, cmd: Cmd::Next { track, now } } => In::Req { from, name, cmd: Cmd::Next { track: peer_track(track)?, now } },
+            In::Req { from, name, cmd: Cmd::React { emoji } } => {
+                if !is_reaction(&emoji) {
+                    return None;
+                }
+                In::Req { from, name, cmd: Cmd::React { emoji } }
+            }
             m => m,
         })
     }
@@ -645,6 +672,10 @@ mod tests {
         assert!(matches!(m, In::Req { cmd: Cmd::Seek { pos: 3000 }, .. }));
         let m: In = serde_json::from_str(r#"{"t":"welcome","you":"a","host":"a","control":false,"members":[{"id":"a","name":"Sam"}],"state":null,"tick":null,"now":1}"#).unwrap();
         assert!(matches!(m, In::Welcome { .. }));
+        let ok_react: In = serde_json::from_str(r#"{"t":"req","from":"a","name":"Sam","cmd":{"k":"react","emoji":"🔥"}}"#).unwrap();
+        assert!(matches!(ok_react.checked(), Some(In::Req { cmd: Cmd::React { .. }, .. })));
+        let bad_react: In = serde_json::from_str(r#"{"t":"req","from":"a","name":"Sam","cmd":{"k":"react","emoji":"BAD"}}"#).unwrap();
+        assert!(bad_react.checked().is_none());
     }
 
     #[test]
