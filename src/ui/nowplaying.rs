@@ -110,14 +110,15 @@ struct BehindPanel {
 }
 
 /// See [`BehindPanel`]; `None` for the other layouts, whose full-bleed cover always fills the window.
-fn behind_panel(app: &App, ctx: &egui::Context, area: Rect, now: f64) -> Option<BehindPanel> {
+fn behind_panel(app: &mut App, ctx: &egui::Context, area: Rect, now: f64) -> Option<BehindPanel> {
     if app.look().cover.layout_in(app.fullscreen) != crate::preset::Layout::LyricsOnly {
         return None;
     }
-    let track = app.current()?;
+    let track = app.current()?.clone();
     // A video takes the middle instead of the cover.
     let vis = if app.shown_video().is_some() { 1.0 } else { 1.0 - panel_motion(app, ctx, &track.id, app.no_lyrics(), now).art_vis };
-    let (_, content) = np_rects(area, app.fullscreen, split_np_header(area.width(), has_video_switch(app, track), super::titlebar::notch_shown(ctx)));
+    let switch = has_video_switch(app, &track);
+    let (_, content) = np_rects(area, app.fullscreen, split_np_header(area.width(), switch, super::titlebar::notch_shown(ctx)));
     Some(BehindPanel { beside: content_wide(ctx, content), vis })
 }
 
@@ -320,17 +321,17 @@ fn paint_fullbleed(ui: &Ui, area: Rect, thumbs: &[crate::model::Thumb], tint: Co
     ui.painter().add(mesh);
 }
 
-fn has_video_switch(app: &App, track: &crate::model::Track) -> bool {
-    let look = app.look();
+fn has_video_switch(app: &mut App, track: &crate::model::Track) -> bool {
+    let show_video_switch = app.look().now_playing.show_video_switch;
     let songs_only = app.play_songs && !app.show_video && track.stands_for.is_none();
-    let song_video_found = look.now_playing.show_video_switch
+    let song_video_found = show_video_switch
         && !app.jam.active()
         && !track.has_video()
         && !songs_only
         && app.video_choice().is_none()
         && app.playing_as().is_none()
         && app.song_video().is_some();
-    look.now_playing.show_video_switch
+    show_video_switch
         && super::playback::shows_video_switch(songs_only, app.video_choice(), track.has_video(), app.playing_as().is_some(), song_video_found, app.jam.active())
 }
 

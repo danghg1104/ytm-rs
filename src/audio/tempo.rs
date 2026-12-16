@@ -88,11 +88,7 @@ impl Speed {
         f32::from_bits(self.pitch.load(Ordering::Relaxed))
     }
 
-    /// What the song goes through: a stretch by the first (its tempo alone), then a
-    /// resample by the second (tempo and pitch, like a record). Together they make the
-    /// speed's tempo at the pitch asked for. Each is exactly 1 when it has nothing to do.
-    fn stages(&self) -> (f32, f32) {
-        let speed = self.get();
+    fn stages_with(&self, speed: f32) -> (f32, f32) {
         let resample = if self.keeps_pitch() { 1.0 } else { speed } * self.pitch();
         // The stretch skips over the song past the top speed: each window would come from
         // further on than the last one's end, dropping what's between (a drum hit, even).
@@ -100,6 +96,14 @@ impl Speed {
         // allows: none at 2x, five semitones at 1.5x.
         let resample = resample.max(speed / MAX_SPEED);
         (speed / resample, resample)
+    }
+
+    /// What the song goes through: a stretch by the first (its tempo alone), then a
+    /// resample by the second (tempo and pitch, like a record). Together they make the
+    /// speed's tempo at the pitch asked for. Each is exactly 1 when it has nothing to do.
+    #[allow(dead_code)]
+    fn stages(&self) -> (f32, f32) {
+        self.stages_with(self.get())
     }
 }
 
@@ -214,6 +218,8 @@ const BLOCK: usize = 1024;
 pub struct Tempo<S> {
     inner: S,
     speed: Arc<Speed>,
+    /// Temporary AutoMix tempo-match factor (f32 bits, 1.0 = untouched).
+    mix_ratio: Arc<AtomicU32>,
     /// The song's format when it started: one for its whole length.
     channels: rodio::ChannelCount,
     rate: rodio::SampleRate,
@@ -247,6 +253,11 @@ pub struct Tempo<S> {
 impl<S: rodio::Source> Tempo<S> {
     /// `inner` starts `at` into the song; `pos` follows where it's up to.
     pub fn new(inner: S, speed: Arc<Speed>, at: Duration, pos: Arc<AtomicU64>) -> Self {
+        Self::new_mixed(inner, speed, Arc::new(AtomicU32::new(1f32.to_bits())), at, pos)
+    }
+
+    /// Like `new`, starting with a temporary AutoMix `mix_ratio` multiplier.
+    pub fn new_mixed(inner: S, speed: Arc<Speed>, mix_ratio: Arc<AtomicU32>, at: Duration, pos: Arc<AtomicU64>) -> Self {
         let (channels, rate) = (inner.channels(), inner.sample_rate());
         let ch = channels.get() as usize;
         let stretch = Stretch::new(rate.get(), ch);
@@ -255,6 +266,7 @@ impl<S: rodio::Source> Tempo<S> {
         let mut t = Self {
             inner,
             speed,
+            mix_ratio,
             channels,
             rate,
             pos,
@@ -277,6 +289,12 @@ impl<S: rodio::Source> Tempo<S> {
         };
         t.reset(at);
         t
+    }
+
+    fn effective_stages(&self) -> (f32, f32) {
+        let ratio = f32::from_bits(self.mix_ratio.load(Ordering::Relaxed));
+        let speed = (self.speed.get() * ratio).clamp(MIN_SPEED, MAX_SPEED);
+        self.speed.stages_with(speed)
     }
 
     fn ch(&self) -> usize {
@@ -330,7 +348,7 @@ impl<S: rodio::Source> Tempo<S> {
     /// The song's next frames, stretched as far as the resampler needs, onto `mid`.
     /// False once the song's over.
     fn stretched(&mut self) -> bool {
-        let (stretch, _) = self.speed.stages();
+        let (stretch, _) = self.effective_stages();
         if stretch != 1.0 {
             return self.stretch_hop(stretch);
         }
@@ -474,7 +492,7 @@ impl<S: rodio::Source> Tempo<S> {
     /// The next frame, resampled to the pitch (and, not keeping it, the speed), onto
     /// `out`. False once the song's over.
     fn next_frame(&mut self) -> bool {
-        let (_, ratio) = self.speed.stages();
+        let (_, ratio) = self.effective_stages();
         if ratio == 1.0 {
             self.mid_t = self.mid_t.round();
         } else if self.kernel.ratio != ratio {
@@ -877,5 +895,20 @@ mod tests {
         assert_eq!(pos.load(Ordering::Relaxed), 2000);
         let rest = t.count() as f32 / 2.0 / RATE as f32;
         assert!((rest - 0.8).abs() < 0.03, "{rest}");
+    }
+
+    #[test]
+    fn mix_ratio_scales_tempo_preserving_pitch() {
+        let speed = Arc::new(Speed::default());
+        speed.set_keep_pitch(true);
+        let ratio = Arc::new(AtomicU32::new(1.06f32.to_bits()));
+        let pos = Arc::new(AtomicU64::new(0));
+        let t = Tempo::new_mixed(sine(440.0, 2.0), speed, ratio.clone(), Duration::ZERO, pos);
+        let (stretch, resample) = t.effective_stages();
+        assert!((stretch - 1.06).abs() < 1e-4, "{stretch}");
+        assert!((resample - 1.0).abs() < 1e-6, "{resample}");
+        ratio.store(1.0f32.to_bits(), Ordering::Relaxed);
+        let (s2, r2) = t.effective_stages();
+        assert!((s2 - 1.0).abs() < 1e-6 && (r2 - 1.0).abs() < 1e-6);
     }
 }

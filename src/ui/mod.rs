@@ -282,6 +282,8 @@ pub enum Action {
     PlayAll(Vec<Track>),
     /// A page's Shuffle button: its songs shuffled, with shuffle on.
     Shuffle(Vec<Track>),
+    /// A playlist's AutoMix button: reordered for smooth BPM/energy transitions with DJ AutoMix crossfade.
+    AutoMix(Vec<Track>),
     PlayCollection(Target, bool),
     /// An album's or playlist's songs after the current one (`true`), or at the end of the queue.
     QueueCollection(Target, bool),

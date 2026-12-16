@@ -1772,6 +1772,9 @@ fn collection_details(app: &mut App, ui: &mut Ui, id: &str, look: &crate::preset
             if pill(ui, crate::tr!("ui-shuffle"), Some(icon::SHUFFLE), false).clicked() && !tracks.is_empty() {
                 acts.push(Action::Shuffle(tracks.clone()));
             }
+            if !is_album && !tracks.is_empty() && pill(ui, crate::tr!("ui-automix"), Some(icon::SPARKLES), false).clicked() {
+                acts.push(Action::AutoMix(tracks.clone()));
+            }
             if let Some(first) = tracks.first()
                 && pill(ui, crate::tr!("ui-radio"), Some(icon::RADIO), false).clicked() {
                     acts.push(radio(first, &c.mix));

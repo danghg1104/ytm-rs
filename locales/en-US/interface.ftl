@@ -10,6 +10,7 @@ ui-resume-from = Continue from { $title }
 ui-previous = Previous
 ui-next = Next
 ui-shuffle = Shuffle
+ui-automix = AutoMix
 ui-shuffle-play = Shuffle play
 ui-repeat = Repeat
 ui-radio = Radio

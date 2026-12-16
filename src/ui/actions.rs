@@ -119,6 +119,19 @@ impl App {
                 let fill = self.page_fill(&tracks);
                 self.play_shuffled(self.listed(tracks), fill);
             }
+            Action::AutoMix(tracks) => {
+                self.queue_source = self.page_source();
+                self.queue_list = self.page_queue_list();
+                let fill = self.page_fill(&tracks);
+                let ordered = crate::audio::automix::order_playlist_for_mix(&self.listed(tracks));
+                self.crossfade = true;
+                self.crossfade_style = crate::audio::CrossfadeStyle::AutoMix;
+                self.crossfade_secs = self.crossfade_secs.clamp(5, super::CROSSFADE_MAX);
+                self.set_crossfade();
+                self.audio.set_crossfade_style(self.crossfade_style);
+                self.play_list_filling(ordered, 0, fill);
+                self.toast(crate::tr!("status-automix-started"));
+            }
             Action::TogglePlay => self.toggle(),
             Action::TransferPick(t) => transfer::use_pick(self, t),
             // Kept already: at once. A playlist that isn't starts with its first page.

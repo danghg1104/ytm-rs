@@ -47,3 +47,4 @@ status-skipped-track = Đã bỏ qua “{ $title }”: { $reason }
 status-track-failed = Không thể phát “{ $title }”: { $reason }
 status-track-from-device = Đã nhận được “{ $title }” từ thiết bị khác của bạn. Nhấn play để tiếp tục.
 status-track-disconnected = Mất kết nối khi đang phát “{ $title }”. Nhấn phát để tiếp tục.
+status-automix-started = Đã bật AutoMix — khớp nhịp BPM, chọn điểm vào mượt & chuyển bass kiểu DJ

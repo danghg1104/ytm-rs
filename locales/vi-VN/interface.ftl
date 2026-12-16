@@ -7,6 +7,7 @@ ui-pause = Tạm dừng
 ui-previous = Trước đó
 ui-next = Tiếp theo
 ui-shuffle = Xáo trộn
+ui-automix = AutoMix
 ui-shuffle-play = Chơi ngẫu nhiên
 ui-repeat = Lặp lại
 ui-radio = Đài phát thanh
