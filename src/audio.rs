@@ -155,7 +155,7 @@ pub struct AudioStatus {
     /// How the network speakers picked are doing, for "Play on" to show.
     remote: std::sync::Mutex<RemoteState>,
     /// Crossfade length in ms; 0 = off.
-    crossfade_ms: AtomicU32,
+    pub(crate) crossfade_ms: AtomicU32,
     crossfade_style: AtomicU32,
     /// Active crossfade mix window (ms since `EPOCH` and duration in ms).
     mix_started_ms: AtomicU64,
@@ -2648,7 +2648,7 @@ fn run(
                 if let Some(q) = &queued {
                     q.fade_out.store(SEEK_FADE_MS, Ordering::Relaxed);
                 }
-                clear_queued(&mut queued, &mut prepare_sent, true);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, true);
                 // What went out from the old spot while the decoder was being built. A
                 // Chromecast speaker comes to fetch the new stream: only once it's ready.
                 let casting = output.casting();
@@ -3236,7 +3236,7 @@ fn run(
             // Paused just before the end, the song's over only once it's played again:
             // the next one mustn't start playing.
             if player.empty() && !status.hushed.load(Ordering::Relaxed) {
-                clear_queued(&mut queued, &mut prepare_sent, true);
+                clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, true);
                 // A failed download ends the decoder early: that's not the song ending.
                 let event = match shared.as_ref().and_then(|s| s.failure()) {
                     Some(failure) => AudioEvent::Interrupted { generation: current, at: song_pos(&song_ms), failure },
