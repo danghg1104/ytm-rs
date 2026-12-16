@@ -232,7 +232,6 @@ impl AudioStatus {
     }
 
     /// Progress `0.0..=1.0` of the currently active crossfade/mix transition, if any.
-    #[allow(dead_code)]
     pub fn mix_progress(&self) -> Option<f32> {
         let dur = self.mix_duration_ms.load(Ordering::Relaxed);
         if dur == 0 {

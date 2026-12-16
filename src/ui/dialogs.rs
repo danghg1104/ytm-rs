@@ -28,6 +28,96 @@ pub(super) struct ManualLyrics {
     pub(super) picked_import: std::sync::Arc<std::sync::Mutex<Option<Result<crate::lyrics::Lyrics, String>>>>,
 }
 
+/// Per-pair custom transition editor state (Mix-out on outgoing track -> Mix-in on incoming track).
+pub(super) struct MixEditor {
+    pub(super) from_id: String,
+    pub(super) from_title: String,
+    pub(super) from_duration_secs: u32,
+    pub(super) from_thumbs: Vec<crate::model::Thumb>,
+    pub(super) to_id: String,
+    pub(super) to_title: String,
+    pub(super) to_duration_secs: u32,
+    pub(super) to_thumbs: Vec<crate::model::Thumb>,
+    pub(super) queue_pos: Option<usize>,
+    pub(super) custom_out: bool,
+    pub(super) mix_out_secs: u32,
+    pub(super) mix_in_secs: u32,
+    pub(super) duration_secs: u32,
+    pub(super) style: crate::audio::CrossfadeStyle,
+    pub(super) has_saved: bool,
+}
+
+impl MixEditor {
+    pub(super) fn open(app: &App, from: Track, to: Track, queue_pos: Option<usize>) -> Self {
+        let playing_dur = (app.playing_id() == Some(from.id.as_str()))
+            .then(|| app.audio.status.duration().map(|d| d.as_secs() as u32))
+            .flatten();
+        let from_duration_secs = from.duration.or(playing_dur).unwrap_or(240).max(20);
+        let to_duration_secs = to.duration.unwrap_or(240).max(20);
+        let existing = app.manual_mix_for(&from.id, &to.id);
+        let default_style = if app.crossfade_style == crate::audio::CrossfadeStyle::Linear {
+            crate::audio::CrossfadeStyle::BassSwap
+        } else {
+            app.crossfade_style
+        };
+        let (custom_out, mix_out_secs, mix_in_secs, duration_secs, style, has_saved) = match existing {
+            Some(m) => (
+                m.mix_out_ms.is_some(),
+                m.mix_out_ms.map_or(from_duration_secs.saturating_sub(8).max(10), |ms| (ms / 1000).clamp(10, from_duration_secs)),
+                (m.mix_in_ms / 1000).min((to_duration_secs / 2).clamp(15, 90)),
+                (m.duration_ms / 1000).clamp(1, 15),
+                m.style,
+                true,
+            ),
+            None => (
+                false,
+                from_duration_secs.saturating_sub(6).max(10),
+                0,
+                app.crossfade_secs.clamp(2, 15),
+                default_style,
+                false,
+            ),
+        };
+        Self {
+            from_id: from.id,
+            from_title: from.title,
+            from_duration_secs,
+            from_thumbs: from.thumbs,
+            to_id: to.id,
+            to_title: to.title,
+            to_duration_secs,
+            to_thumbs: to.thumbs,
+            queue_pos,
+            custom_out,
+            mix_out_secs,
+            mix_in_secs,
+            duration_secs,
+            style,
+            has_saved,
+        }
+    }
+
+    pub(super) fn to_manual_mix(&self) -> crate::audio::automix::ManualMix {
+        crate::audio::automix::ManualMix {
+            mix_out_ms: self.custom_out.then_some(self.mix_out_secs.max(10) * 1000),
+            mix_in_ms: self.mix_in_secs * 1000,
+            duration_ms: self.duration_secs.clamp(1, 15) * 1000,
+            style: self.style,
+        }
+        .clamped()
+    }
+
+    /// Start timestamp (in seconds on outgoing track) so Preview reaches the mix boundary in ~4s.
+    pub(super) fn preview_seek_secs(&self) -> u64 {
+        let end = if self.custom_out {
+            u64::from(self.mix_out_secs.min(self.from_duration_secs))
+        } else {
+            u64::from(self.from_duration_secs)
+        };
+        end.saturating_sub(u64::from(self.duration_secs.clamp(1, 15)) + 4)
+    }
+}
+
 /// The most a lyrics file may be: a `.lrc` is a few KiB, and the picker shouldn't read
 /// something huge into memory because it was pointed at the wrong file.
 const IMPORT_LIMIT: u64 = 2 * 1024 * 1024;
@@ -265,6 +355,7 @@ impl App {
             Dialog::SongInfo { .. } => crate::tr!("ui-song-info"),
             Dialog::Description { title, .. } => title.as_str(),
             Dialog::ManualLyrics(_) => crate::tr!("dialog-lyrics-title"),
+            Dialog::MixEditor(_) => crate::tr!("dialog-mix-title"),
             Dialog::AlbumCover(_) => crate::tr!("ui-preview-album-cover"),
         }.to_owned();
         // A distinct area id per dialog kind. egui keeps an area's previous size when its
@@ -278,6 +369,7 @@ impl App {
                 Dialog::SongInfo { track, .. } => track.id.as_str(),
                 Dialog::Description { text, .. } => text.as_str(),
                 Dialog::ManualLyrics(d) => d.video_id.as_str(),
+                Dialog::MixEditor(d) => d.from_id.as_str(),
                 _ => "",
             },
             match &dialog {
@@ -289,6 +381,7 @@ impl App {
                 Dialog::SongInfo { .. } => 7,
                 Dialog::Description { .. } => 8,
                 Dialog::ManualLyrics(_) => 9,
+                Dialog::MixEditor(_) => 10,
                 Dialog::ConfirmDelete { .. } | Dialog::ConfirmDeleteUpload { .. } | Dialog::ConfirmClearCache | Dialog::AlbumCover(_) => 6,
             },
         ));
@@ -426,6 +519,7 @@ impl App {
                     Dialog::Collaborate { info, busy, confirm_off, .. } => done = self.collaborate_dialog(ui, info, busy, confirm_off, accent),
                     Dialog::SongInfo { track, credits } => done = song_info_dialog(ui, track, credits),
                     Dialog::Description { text, .. } => done = description_dialog(ui, text),
+                    Dialog::MixEditor(d) => done = self.mix_editor_dialog(ui, d, accent),
                     Dialog::ManualLyrics(_) | Dialog::ConfirmDelete { .. } | Dialog::ConfirmDeleteUpload { .. } | Dialog::ConfirmClearCache | Dialog::AlbumCover(_) => unreachable!("drawn on their own, above"),
                 }
             });
@@ -716,6 +810,166 @@ impl App {
         }
         false
     }
+
+    fn mix_editor_dialog(&mut self, ui: &mut Ui, d: &mut MixEditor, accent: Color32) -> bool {
+        use egui::{Sense, pos2, vec2};
+        let mut cleared = false;
+        let max_body_h = (ui.ctx().content_rect().height() - 180.0).max(240.0);
+        egui::ScrollArea::vertical().max_height(max_body_h).auto_shrink([false, true]).show(ui, |ui| {
+            // Pair card (From A -> To B) with optional queue pair stepping.
+            let card_w = ui.available_width();
+            let (card_rect, _) = ui.allocate_exact_size(vec2(card_w, 60.0), Sense::hover());
+            ui.painter().rect_filled(card_rect, theme::corner(10.0), theme::glass(0.07));
+            let a_art = egui::Rect::from_center_size(pos2(card_rect.left() + 30.0, card_rect.center().y), vec2(40.0, 40.0));
+            let b_art = egui::Rect::from_center_size(pos2(card_rect.right() - 30.0, card_rect.center().y), vec2(40.0, 40.0));
+            widgets::paint_cover(ui, a_art, &d.from_thumbs, theme::corner(6.0), 1.0);
+            widgets::paint_cover(ui, b_art, &d.to_thumbs, theme::corner(6.0), 1.0);
+            widgets::icon_at(ui, card_rect.center(), theme::icon::CHEVRON_RIGHT, 14.0, accent);
+            let half_text = ((card_rect.center().x - a_art.right()) - 18.0).max(24.0);
+            widgets::text_at(ui, pos2(a_art.right() + 8.0, card_rect.top() + 12.0), &d.from_title, theme::semibold(12.5), theme::text(), half_text);
+            let out_tag = if d.custom_out { super::fmt_time(d.mix_out_secs) } else { crate::tr!("dialog-mix-auto-out").to_owned() };
+            widgets::text_at(ui, pos2(a_art.right() + 8.0, card_rect.top() + 31.0), &out_tag, theme::regular(11.5), theme::text_dim(), half_text);
+            let to_g = widgets::galley(ui, &d.to_title, theme::semibold(12.5), theme::text(), half_text);
+            ui.painter().galley(pos2((b_art.left() - 8.0 - to_g.size().x).max(card_rect.center().x + 12.0), card_rect.top() + 12.0), to_g, theme::text());
+            let in_tag = super::fmt_time(d.mix_in_secs);
+            let in_g = widgets::galley(ui, &in_tag, theme::regular(11.5), accent, half_text);
+            ui.painter().galley(pos2((b_art.left() - 8.0 - in_g.size().x).max(card_rect.center().x + 12.0), card_rect.top() + 31.0), in_g, accent);
+
+            if d.queue_pos.is_some() || d.has_saved {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(qi) = d.queue_pos {
+                        let has_prev = qi > 0 && self.queue.entries.get(qi - 1).is_some() && self.queue.entries.get(qi).is_some();
+                        let has_next = self.queue.entries.get(qi + 1).is_some() && self.queue.entries.get(qi + 2).is_some();
+                        if has_prev && widgets::pill(ui, "‹", None, false).clicked() {
+                            *d = MixEditor::open(self, self.queue.entries[qi - 1].track.clone(), self.queue.entries[qi].track.clone(), Some(qi - 1));
+                        }
+                        if has_next && widgets::pill(ui, "›", None, false).clicked() {
+                            *d = MixEditor::open(self, self.queue.entries[qi + 1].track.clone(), self.queue.entries[qi + 2].track.clone(), Some(qi + 1));
+                        }
+                    }
+                    if d.has_saved {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::pill(ui, crate::tr!("dialog-mix-clear"), None, false).clicked() {
+                                self.set_manual_mix(&d.from_id, &d.to_id, None);
+                                self.toast(crate::tr!("status-mix-cleared"));
+                                cleared = true;
+                            }
+                        });
+                    }
+                });
+            }
+
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(crate::tr!("dialog-mix-out-at")).font(theme::semibold(13.0)).color(theme::text_dim()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::default_chip(ui, crate::tr!("dialog-mix-auto-out"), !d.custom_out).clicked() {
+                        d.custom_out = !d.custom_out;
+                    }
+                });
+            });
+            if d.custom_out {
+                ui.add_space(6.0);
+                let max_out = d.from_duration_secs.max(20);
+                mix_u32_slider(ui, &mut d.mix_out_secs, 10..=max_out, super::fmt_time, accent);
+            }
+
+            ui.add_space(14.0);
+            field_label(ui, crate::tr!("dialog-mix-in-at"));
+            let max_in = (d.to_duration_secs / 2).clamp(15, 90);
+            mix_u32_slider(ui, &mut d.mix_in_secs, 0..=max_in, super::fmt_time, accent);
+
+            ui.add_space(14.0);
+            field_label(ui, crate::tr!("dialog-mix-duration"));
+            mix_u32_slider(ui, &mut d.duration_secs, 1..=15, |s| format!("{s} s"), accent);
+
+            ui.add_space(14.0);
+            field_label(ui, crate::tr!("dialog-mix-style"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for style in crate::audio::CrossfadeStyle::ALL {
+                    if widgets::default_chip(ui, style.label(), d.style == style).clicked() {
+                        d.style = style;
+                    }
+                }
+            });
+        });
+
+        if cleared {
+            return true;
+        }
+        ui.add_space(18.0);
+        let (save, preview, cancel) = dialog_buttons(ui, crate::tr!("ui-save"), Some(crate::tr!("dialog-mix-preview")), true, accent);
+        if save {
+            let mix = d.to_manual_mix();
+            self.set_manual_mix(&d.from_id, &d.to_id, Some(mix));
+            self.toast(crate::tr!("status-mix-saved"));
+            return true;
+        }
+        if preview {
+            let mix = d.to_manual_mix();
+            self.set_manual_mix(&d.from_id, &d.to_id, Some(mix));
+            let preview_at = std::time::Duration::from_secs(d.preview_seek_secs());
+            if self.playing_id() == Some(d.from_id.as_str())
+                && self.gapless_next(self.repeats_one()).is_some_and(|t| t.id == d.to_id)
+            {
+                self.seek_to(preview_at);
+                if !self.playing() && !self.buffering {
+                    self.toggle();
+                }
+            } else if let Some(idx) = self.queue.entries.windows(2).position(|w| w[0].track.id == d.from_id && w[1].track.id == d.to_id) {
+                self.drop_pending_play();
+                self.queue.index = Some(idx);
+                self.queue.drop_explicit();
+                self.play_current_at(preview_at, false);
+            }
+            self.np_open = true;
+            self.np_tab = super::NpTab::Art;
+            self.toast(crate::tr!("status-mix-preview"));
+            return true;
+        }
+        cancel
+    }
+}
+
+/// Touch-friendly slider with `-` / `+` 1-step buttons on the ends for exact timing on phones.
+fn mix_u32_slider(ui: &mut Ui, val: &mut u32, range: std::ops::RangeInclusive<u32>, fmt: fn(u32) -> String, accent: Color32) {
+    use egui::{Sense, pos2, vec2};
+    let (&lo, &hi) = (range.start(), range.end());
+    *val = (*val).clamp(lo, hi);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if widgets::pill(ui, "−", None, false).clicked() && *val > lo {
+            *val -= 1;
+        }
+        let val_text = fmt(*val);
+        let text_w = 50.0;
+        let rail_w = (ui.available_width() - text_w - 44.0).max(80.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(rail_w, 28.0), Sense::click_and_drag());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if (resp.dragged() || resp.clicked())
+            && let Some(pos) = resp.interact_pointer_pos()
+            && hi > lo
+        {
+            let t = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+            *val = (lo as f32 + t * (hi - lo) as f32).round() as u32;
+        }
+        let frac = if hi > lo { (*val - lo) as f32 / (hi - lo) as f32 } else { 0.0 };
+        let rail = egui::Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+        ui.painter().rect_filled(rail, 2.0, theme::glass(0.16));
+        let fill = egui::Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * frac, rail.bottom()));
+        ui.painter().rect_filled(fill, 2.0, accent);
+        let knob = pos2(rail.left() + rail.width() * frac, rail.center().y);
+        ui.painter().circle_filled(knob, 7.0, theme::text());
+        if widgets::pill(ui, "+", None, false).clicked() && *val < hi {
+            *val += 1;
+        }
+        let g = widgets::galley(ui, &val_text, theme::semibold(12.5), theme::text(), text_w);
+        let (tr, _) = ui.allocate_exact_size(vec2(text_w, 28.0), Sense::hover());
+        ui.painter().galley(pos2(tr.right() - g.size().x, tr.center().y - g.size().y / 2.0), g, theme::text());
+    });
 }
 
 fn field_label(ui: &mut Ui, label: &str) {
@@ -1632,5 +1886,35 @@ mod tests {
         for p in [utf8, bom, bad, big, full, blank, temp("odd.lrc", b""), temp("lone.lrc", b"")] {
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    #[test]
+    fn mix_editor_preview_seek_targets_four_seconds_before_overlap() {
+        let mut editor = super::MixEditor {
+            from_id: "a".into(),
+            from_title: "Song A".into(),
+            from_duration_secs: 220,
+            from_thumbs: Vec::new(),
+            to_id: "b".into(),
+            to_title: "Song B".into(),
+            to_duration_secs: 200,
+            to_thumbs: Vec::new(),
+            queue_pos: Some(0),
+            custom_out: true,
+            mix_out_secs: 180,
+            mix_in_secs: 10,
+            duration_secs: 6,
+            style: crate::audio::CrossfadeStyle::FilterSweep,
+            has_saved: false,
+        };
+        assert_eq!(editor.preview_seek_secs(), 170);
+        let m = editor.to_manual_mix();
+        assert_eq!(m.mix_out_ms, Some(180_000));
+        assert_eq!(m.mix_in_ms, 10_000);
+        assert_eq!(m.duration_ms, 6_000);
+
+        editor.custom_out = false;
+        assert_eq!(editor.preview_seek_secs(), 210);
+        assert_eq!(editor.to_manual_mix().mix_out_ms, None);
     }
 }

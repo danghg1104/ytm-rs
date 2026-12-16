@@ -3293,6 +3293,31 @@ fn autoplay_toggle(ui: &mut Ui, on: &mut bool, pad: f32, text: &str) {
     });
 }
 
+fn mix_queue_row(app: &mut App, ui: &mut Ui, pad: f32) {
+    if app.jam.guest() {
+        return;
+    }
+    let Some((from, to)) = app.current().cloned().zip(app.gapless_next(app.repeats_one()).cloned()) else {
+        return;
+    };
+    let saved = app.manual_mix_for(&from.id, &to.id);
+    let label = match saved {
+        Some(m) => format!("{} · {} · {}s", crate::tr!("player-mix-next"), super::fmt_time(m.mix_in_ms / 1000), (m.duration_ms / 1000).max(1)),
+        None => crate::tr!("player-mix-next").to_owned(),
+    };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(pad);
+        if widgets::pill(ui, &label, Some(theme::icon::SPARKLES), saved.is_some()).clicked() {
+            app.actions.push(Action::OpenMixEditor {
+                from,
+                to,
+                queue_pos: app.queue.index,
+            });
+        }
+    });
+}
+
 /// "Playing from playlist", and its name, which opens it.
 fn playing_from(app: &mut App, ui: &mut Ui) {
     let Some((label, name, target)) = app.playing_from() else { return };
@@ -3334,6 +3359,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
     if app.jam.is_host() {
         super::jam::order_row(app, ui, q.side_pad);
     }
+    mix_queue_row(app, ui, q.side_pad);
     ui.add_space(6.0);
     // A new current song (or a new queue) brings it back to the top of the list.
     let mut area = egui::ScrollArea::vertical().id_salt(("queue", salt)).auto_shrink(false);

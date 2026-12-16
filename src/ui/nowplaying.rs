@@ -1395,11 +1395,12 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         ui.multiply_opacity(settle_fade);
     }
     let round = cs.shape != Shape::Rounded && !fs.plain_shape;
+    let mix_active = !round && app.audio.status.mix_progress().is_some() && app.mix_from_thumbs.is_some();
     let radius = if round { side / 2.0 } else { fs.radius.or(fs.radius_pct.map(|p| p * side)).unwrap_or(cs.radius_pct.map_or(cs.radius, |p| p * side)).clamp(0.0, (side / 2.0).max(0.0)) };
     let top_only = cs.top_only || fs.top_only;
     let cr = if top_only && !round { egui::CornerRadius { nw: radius.min(255.0) as u8, ne: radius.min(255.0) as u8, sw: 0, se: 0 } } else { egui::CornerRadius::same(radius.min(255.0) as u8) };
     let shadow_a = fs.shadow.unwrap_or(cs.shadow);
-    if shadow_a > 0.0 {
+    if shadow_a > 0.0 && !mix_active {
         // Corner radii stop at 255: a bigger disc's rounded-rectangle shadow shows as a square.
         // A theme with an offset has said where it goes; with none, the usual drop.
         if round && art.width() / 2.0 > 255.0 {
@@ -1410,8 +1411,10 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             widgets::soft_shadow(ui, art, radius.min(255.0), cs.shadow_blur, shadow_a.min(1.0));
         }
     }
-    for [y, blur, a] in [cs.shadow2, cs.shadow3, cs.shadow4, cs.shadow5].into_iter().flatten() {
-        widgets::soft_shadow_placed(ui, art.translate(vec2(0.0, y)), radius.min(255.0), blur, a);
+    if !mix_active {
+        for [y, blur, a] in [cs.shadow2, cs.shadow3, cs.shadow4, cs.shadow5].into_iter().flatten() {
+            widgets::soft_shadow_placed(ui, art.translate(vec2(0.0, y)), radius.min(255.0), blur, a);
+        }
     }
     if cs.opacity < 1.0 {
         ui.multiply_opacity(cs.opacity);
@@ -1441,6 +1444,36 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             p.circle_filled(art.center(), side * 0.09, theme::shade(0.35));
             p.circle_filled(art.center(), side * 0.022, Color32::from_rgb(10, 10, 12));
         }
+    } else if mix_active
+        && let (Some(mix_p), Some(prev_thumbs)) = (app.audio.status.mix_progress(), app.mix_from_thumbs.as_deref())
+    {
+        if !app.window_hidden {
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+        }
+        let (out_c, in_c) = mix_cover_frames(art.center(), art.width(), mix_p);
+        let clip_mix = art.expand2(vec2(((col.width() - art.width()) * 0.5).max(16.0), 12.0));
+        let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(clip_mix));
+        mui.set_clip_rect(clip_mix.intersect(ui.clip_rect()));
+        for (card, thumbs, is_in) in [(out_c, prev_thumbs, false), (in_c, track.thumbs.as_slice(), true)] {
+            if card.alpha <= 0.01 || card.side <= 1.0 {
+                continue;
+            }
+            let r = Rect::from_center_size(card.center, Vec2::splat(card.side));
+            let card_rad = radius.min(card.side * 0.14).clamp(6.0, 24.0);
+            let card_px = (card.side * ui.ctx().pixels_per_point()).max(32.0) as u32;
+            if shadow_a > 0.0 {
+                widgets::soft_shadow(&mui, r, card_rad.min(255.0), cs.shadow_blur * 0.7, (shadow_a * card.alpha).min(1.0));
+            }
+            widgets::paint_cover_px(&mui, r, thumbs, card_rad, card.alpha, card_px);
+            if is_in {
+                mui.painter().rect_stroke(
+                    r,
+                    card_rad,
+                    egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.22 * card.alpha)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
     } else {
         if top_only {
             widgets::paint_cover_corners(ui, art, &track.thumbs, cr, px);
@@ -1463,7 +1496,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     if cs.opacity < 1.0 {
         ui.multiply_opacity(1.0 / cs.opacity.max(0.01));
     }
-    if cs.outline[0] > 0.0 && !fs.no_outline {
+    if cs.outline[0] > 0.0 && !fs.no_outline && !mix_active {
         if round {
             ui.painter().circle_stroke(art.center(), art.width() / 2.0 - cs.outline[0] / 2.0, egui::Stroke::new(cs.outline[0], theme::with_alpha(Color32::WHITE, cs.outline[1])));
         } else {
@@ -2710,6 +2743,19 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
                     app.set_fullscreen(ui.ctx(), fs);
                 }
             }
+            if !app.jam.guest()
+                && let Some(next_track) = app.gapless_next(app.repeats_one()).cloned()
+            {
+                let saved = app.manual_mix_for(&track.id, &next_track.id).is_some();
+                let label = if saved { crate::tr!("player-mix-next-saved") } else { crate::tr!("player-mix-next") };
+                if widgets::menu_action(ui, Some(icon::SPARKLES), label) {
+                    app.actions.push(Action::OpenMixEditor {
+                        from: track.clone(),
+                        to: next_track,
+                        queue_pos: app.queue.index,
+                    });
+                }
+            }
             // Not in a jam: pausing would pause everyone in it.
             if !app.jam.active() {
                 sleep_row(app, ui);
@@ -3040,6 +3086,38 @@ fn mini_text(ui: &mut Ui, text: &str, on: bool, tip: &str) -> egui::Response {
     resp
 }
 
+/// Outgoing and incoming card geometry for Spotify-style side-by-side cover mix transitions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MixCardFrame {
+    center: Pos2,
+    side: f32,
+    alpha: f32,
+}
+
+fn mix_cover_frames(center: Pos2, side: f32, p: f32) -> (MixCardFrame, MixCardFrame) {
+    let p = p.clamp(0.0, 1.0);
+    let smooth = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let enter = smooth(p / 0.18);
+    let exit = smooth((p - 0.82) / 0.18);
+    let blend = enter * (1.0 - exit);
+    let cside = side * egui::lerp(1.0..=0.46, blend);
+    let half_sep = cside * 0.5 + 6.0;
+    let out = MixCardFrame {
+        center: pos2(center.x - half_sep * enter - cside * 0.55 * exit, center.y),
+        side: cside,
+        alpha: 1.0 - exit,
+    };
+    let incoming = MixCardFrame {
+        center: pos2(center.x + half_sep * (1.0 - exit) + cside * 0.55 * (1.0 - enter), center.y),
+        side: cside,
+        alpha: enter,
+    };
+    (out, incoming)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_portrait, lyrics_panel_wanted, overwrite};
@@ -3169,5 +3247,29 @@ mod tests {
         assert_eq!(trans, vec![Some("Xin chào")]);
         let (_, trans_off) = super::decorations(false, false, "vi", None, "vid1", &lyrics);
         assert_eq!(trans_off, vec![None]);
+    }
+
+    #[test]
+    fn mix_cover_frames_place_two_cards_side_by_side_mid_transition() {
+        let center = egui::pos2(200.0, 200.0);
+        let side = 300.0;
+        let (out0, in0) = super::mix_cover_frames(center, side, 0.0);
+        assert_eq!(out0.center, center);
+        assert!((out0.side - side).abs() < 1e-3);
+        assert!((out0.alpha - 1.0).abs() < 1e-3);
+        assert!(in0.alpha < 1e-3);
+
+        let (out_mid, in_mid) = super::mix_cover_frames(center, side, 0.5);
+        assert!(out_mid.center.x < center.x);
+        assert!(in_mid.center.x > center.x);
+        assert!((out_mid.side - side * 0.46).abs() < 1e-2);
+        assert!((out_mid.alpha - 1.0).abs() < 1e-3);
+        assert!((in_mid.alpha - 1.0).abs() < 1e-3);
+
+        let (out1, in1) = super::mix_cover_frames(center, side, 1.0);
+        assert!(out1.alpha < 1e-3);
+        assert_eq!(in1.center, center);
+        assert!((in1.side - side).abs() < 1e-3);
+        assert!((in1.alpha - 1.0).abs() < 1e-3);
     }
 }

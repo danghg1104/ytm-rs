@@ -773,6 +773,12 @@ impl App {
         // on); going back or picking a song cuts over. A jam's guest starts the next
         // song where the host is in it, a little past its start.
         let allow_handoff = allow_crossfade_handoff(self.handoff, at.is_zero(), linked.is_some() || resumed.is_some(), self.jam.guest());
+        self.mix_from_thumbs = if allow_handoff {
+            self.transition_from_thumbs.take()
+        } else {
+            self.transition_from_thumbs = None;
+            None
+        };
         self.audio.send(if allow_handoff { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.audio.send(AudioCmd::Warm);
         self.sync_next_mix();
@@ -965,7 +971,6 @@ impl App {
         self.manual_mixes.get(&crate::audio::automix::pair_key(from_id, to_id)).copied().map(crate::audio::automix::ManualMix::clamped)
     }
 
-    #[allow(dead_code)]
     pub(super) fn set_manual_mix(&mut self, from_id: &str, to_id: &str, mix: Option<crate::audio::automix::ManualMix>) {
         let key = crate::audio::automix::pair_key(from_id, to_id);
         match mix {
@@ -1343,15 +1348,18 @@ impl App {
             return jam::request(self, crate::jam::Cmd::Skip);
         }
         let prev_id = self.current_id().map(str::to_owned);
+        let prev_thumbs = self.current().map(|t| t.thumbs.clone());
         if !self.advance_skipping_hidden() {
             return;
         }
         let ending = self.handoff;
         let old_from = std::mem::replace(&mut self.transition_from, prev_id);
+        let old_thumbs = std::mem::replace(&mut self.transition_from_thumbs, prev_thumbs);
         self.handoff = ending || self.crossfade_skips;
         self.play_current();
         self.handoff = ending;
         self.transition_from = old_from;
+        self.transition_from_thumbs = old_thumbs;
     }
 
     pub(super) fn skip_disliked(&mut self) {

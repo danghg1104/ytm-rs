@@ -70,9 +70,12 @@ impl App {
                     self.handoff = true;
                     if self.repeats_one() {
                         let prev = self.transition_from.take();
+                        let prev_thumbs = self.transition_from_thumbs.take();
                         self.transition_from = self.current_id().map(str::to_owned);
+                        self.transition_from_thumbs = self.current().map(|t| t.thumbs.clone());
                         self.play_current();
                         self.transition_from = prev;
+                        self.transition_from_thumbs = prev_thumbs;
                     } else {
                         self.next();
                     }

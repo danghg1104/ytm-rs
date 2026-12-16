@@ -301,6 +301,8 @@ pub enum Action {
     /// An album's or playlist's whole description (`.1`), titled with its name, in a dialog.
     Description(String, String),
     PreviewAlbumCover(Vec<crate::model::Thumb>),
+    /// Open the Manual Mix transition editor between two tracks (`queue_pos` if in queue).
+    OpenMixEditor { from: Track, to: Track, queue_pos: Option<usize> },
     Go(Page),
     QueueJump(usize),
     QueueRemove(usize),
@@ -439,6 +441,8 @@ enum Dialog {
     Description { title: String, text: String },
     /// Manual lyrics search and local file import for a track.
     ManualLyrics(dialogs::ManualLyrics),
+    /// Per-pair custom DJ transition editor (Mix-out, Mix-in, overlap, style, preview).
+    MixEditor(dialogs::MixEditor),
     AlbumCover(dialogs::AlbumCover),
 }
 
@@ -998,6 +1002,9 @@ pub struct App {
     transition_from: Option<String>,
     /// Last `(from_id, to_id, spec)` pushed to the audio thread via `SetNextMix`.
     synced_next_mix: Option<(String, String, Option<crate::audio::NextMixSpec>)>,
+    /// Outgoing cover thumbs captured across a handoff for the 2-cover mix slide animation.
+    transition_from_thumbs: Option<Vec<crate::model::Thumb>>,
+    mix_from_thumbs: Option<Vec<crate::model::Thumb>>,
     /// The sleep timer, when it's set (not saved).
     sleep: Option<Sleep>,
     /// SponsorBlock segments for a video, and when one was last skipped.
@@ -1683,6 +1690,8 @@ impl App {
             manual_mixes: get("manual_mixes").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             transition_from: None,
             synced_next_mix: None,
+            transition_from_thumbs: None,
+            mix_from_thumbs: None,
             eq_on: get("eq").is_some_and(|v| v == "1"),
             eq_gains: get("eq_gains").and_then(|v| parse_gains(&v)).unwrap_or_default(),
             eq_no_clip: get("eq_no_clip").is_none_or(|v| v == "1"),
