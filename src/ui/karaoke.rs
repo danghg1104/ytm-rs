@@ -1434,10 +1434,11 @@ pub struct Out {
     pub copied: Option<Copied>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Copied {
     Line,
     Lyrics,
+    ShareLine(String),
 }
 
 /// A lyric line's right-click menu: copy the line, or all the lyrics, as plain text
@@ -1447,11 +1448,14 @@ pub fn copy_menu(resp: &egui::Response, lyrics: &Lyrics, li: usize) -> Option<Co
     super::widgets::context_popup(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         super::widgets::menu_body(ui, crate::preset::active().app.menu_look.min_px);
         let line = lyrics.lines.get(li).filter(|l| !l.instrumental).map(crate::lyrics::line_words).filter(|w| !w.is_empty());
-        if let Some(line) = line
-            && super::widgets::menu_action(ui, Some(theme::icon::COPY), crate::tr!("player-copy-lyric-line"))
-        {
-            ui.ctx().copy_text(line);
-            copied = Some(Copied::Line);
+        if let Some(line) = line {
+            if super::widgets::menu_action(ui, Some(theme::icon::COPY), crate::tr!("player-copy-lyric-line")) {
+                ui.ctx().copy_text(line.clone());
+                copied = Some(Copied::Line);
+            }
+            if cfg!(target_os = "android") && super::widgets::menu_action(ui, Some(theme::icon::SPARKLES), crate::tr!("player-share-lyric-card")) {
+                copied = Some(Copied::ShareLine(line));
+            }
         }
         if super::widgets::menu_action(ui, Some(theme::icon::COPY), crate::tr!("player-copy-lyrics")) {
             ui.ctx().copy_text(crate::lyrics::copy_text(lyrics));

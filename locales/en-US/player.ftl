@@ -27,6 +27,7 @@ player-lyrics-unsynced = These lyrics aren't synced
 # A lyric line's right-click menu, and the notices after.
 player-copy-lyric-line = Copy line
 player-copy-lyrics = Copy lyrics
+player-share-lyric-card = Share lyric card
 player-lyric-line-copied = Line copied
 player-lyrics-copied = Lyrics copied
 player-sync-syllable = Syllable synced

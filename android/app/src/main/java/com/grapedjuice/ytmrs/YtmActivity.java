@@ -12,7 +12,19 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -27,6 +39,9 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -49,6 +64,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URL;
 import java.security.KeyStore;
 import java.util.ArrayList;
 
@@ -674,6 +690,232 @@ public class YtmActivity extends NativeActivity {
         }
         resolver.delete(item, null, null);
         return EXPORT_FAILED;
+    }
+
+    public static AudioRecord openMic(Activity activity) {
+        if (activity == null) {
+            return null;
+        }
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            activity.runOnUiThread(() ->
+                    activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 102));
+            return null;
+        }
+        int rate = 16000;
+        int minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        int bufBytes = Math.max(minBuf, (rate / 20) * 2 * 4);
+        try {
+            AudioRecord rec = new AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    rate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufBytes);
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                rec.release();
+                return null;
+            }
+            rec.startRecording();
+            return rec;
+        } catch (Exception e) {
+            Log.w("YtmMic", "openMic failed", e);
+            return null;
+        }
+    }
+
+    public static byte[] readMicChunk(AudioRecord rec, int maxBytes) {
+        if (rec == null || maxBytes <= 0) {
+            return null;
+        }
+        byte[] buf = new byte[maxBytes];
+        int n = rec.read(buf, 0, maxBytes);
+        if (n <= 0) {
+            return n == 0 ? new byte[0] : null;
+        }
+        if (n == maxBytes) {
+            return buf;
+        }
+        byte[] out = new byte[n];
+        System.arraycopy(buf, 0, out, 0, n);
+        return out;
+    }
+
+    public static void closeMic(AudioRecord rec) {
+        if (rec != null) {
+            try {
+                rec.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                rec.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public static void shareLyricCard(Activity activity, String title, String artist, String quote, String coverPath, String coverUrl, int accentArgb) {
+        if (activity == null || quote == null || quote.isEmpty()) {
+            return;
+        }
+        new Thread(() -> {
+            String safeTitle = title != null ? title : "";
+            String safeArtist = artist != null ? artist : "";
+            String plainText = "\"" + quote + "\"\n— " + safeTitle + (safeArtist.isEmpty() ? "" : " · " + safeArtist);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                activity.runOnUiThread(() -> {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("text/plain");
+                    send.putExtra(Intent.EXTRA_TEXT, plainText);
+                    activity.startActivity(Intent.createChooser(send, null));
+                });
+                return;
+            }
+            Bitmap bmp = renderLyricCardBitmap(safeTitle, safeArtist, quote, coverPath, coverUrl, accentArgb);
+            if (bmp == null) {
+                return;
+            }
+            Uri item = null;
+            ContentResolver resolver = activity.getContentResolver();
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, "dan-lyric-" + System.currentTimeMillis() + ".png");
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Dan Music");
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                item = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (item != null) {
+                    try (OutputStream os = resolver.openOutputStream(item)) {
+                        if (os != null && bmp.compress(Bitmap.CompressFormat.PNG, 100, os)) {
+                            os.flush();
+                            ContentValues ready = new ContentValues();
+                            ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                            resolver.update(item, ready, null, null);
+                            Uri shareUri = item;
+                            activity.runOnUiThread(() -> {
+                                Intent share = new Intent(Intent.ACTION_SEND);
+                                share.setType("image/png");
+                                share.putExtra(Intent.EXTRA_STREAM, shareUri);
+                                share.putExtra(Intent.EXTRA_TEXT, plainText);
+                                share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                activity.startActivity(Intent.createChooser(share, null));
+                            });
+                            return;
+                        }
+                    }
+                    resolver.delete(item, null, null);
+                }
+            } catch (Exception e) {
+                Log.w("YtmShare", "shareLyricCard failed", e);
+                if (item != null) {
+                    try {
+                        resolver.delete(item, null, null);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } finally {
+                bmp.recycle();
+            }
+        }).start();
+    }
+
+    private static Bitmap renderLyricCardBitmap(String title, String artist, String quote, String coverPath, String coverUrl, int accentArgb) {
+        final int w = 1080;
+        final int h = 1350;
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+
+        int r = (accentArgb >> 16) & 0xFF;
+        int g = (accentArgb >> 8) & 0xFF;
+        int b = accentArgb & 0xFF;
+        int topColor = (0xFF << 24) | (((r * 45) / 100) << 16) | (((g * 45) / 100) << 8) | ((b * 45) / 100);
+        int bottomColor = 0xFF0E0E13;
+        Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bgPaint.setShader(new LinearGradient(0f, 0f, 0f, h, topColor, bottomColor, Shader.TileMode.CLAMP));
+        canvas.drawRect(0f, 0f, w, h, bgPaint);
+
+        Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        cardPaint.setColor(0x18FFFFFF);
+        canvas.drawRoundRect(new RectF(56f, 56f, w - 56f, h - 56f), 44f, 44f, cardPaint);
+
+        Bitmap cover = null;
+        if (coverPath != null && !coverPath.isEmpty()) {
+            cover = BitmapFactory.decodeFile(coverPath);
+        }
+        if (cover == null && coverUrl != null && !coverUrl.isEmpty()) {
+            try (InputStream in = new URL(coverUrl).openStream()) {
+                cover = BitmapFactory.decodeStream(in);
+            } catch (Exception ignored) {
+            }
+        }
+        float headerX = 108f;
+        float headerY = 112f;
+        float textStartX = headerX;
+        if (cover != null) {
+            RectF dst = new RectF(headerX, headerY, headerX + 148f, headerY + 148f);
+            Path clip = new Path();
+            clip.addRoundRect(dst, 24f, 24f, Path.Direction.CW);
+            canvas.save();
+            canvas.clipPath(clip);
+            canvas.drawBitmap(cover, null, dst, new Paint(Paint.FILTER_BITMAP_FLAG));
+            canvas.restore();
+            cover.recycle();
+            textStartX = headerX + 180f;
+        }
+
+        TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        titlePaint.setColor(0xFFFFFFFF);
+        titlePaint.setTextSize(42f);
+        titlePaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        int metaW = (int) (w - 108f - textStartX);
+        StaticLayout titleLayout = StaticLayout.Builder.obtain(title, 0, title.length(), titlePaint, Math.max(120, metaW))
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build();
+        canvas.save();
+        canvas.translate(textStartX, headerY + 18f);
+        titleLayout.draw(canvas);
+        canvas.restore();
+
+        TextPaint artistPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        artistPaint.setColor(0xB8FFFFFF);
+        artistPaint.setTextSize(32f);
+        StaticLayout artistLayout = StaticLayout.Builder.obtain(artist, 0, artist.length(), artistPaint, Math.max(120, metaW))
+                .setMaxLines(1)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build();
+        canvas.save();
+        canvas.translate(textStartX, headerY + 26f + titleLayout.getHeight());
+        artistLayout.draw(canvas);
+        canvas.restore();
+
+        TextPaint quoteMarkPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        quoteMarkPaint.setColor((0x88 << 24) | (r << 16) | (g << 8) | b);
+        quoteMarkPaint.setTextSize(140f);
+        quoteMarkPaint.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        canvas.drawText("\u201C", 104f, 430f, quoteMarkPaint);
+
+        float quoteSize = quote.length() > 140 ? 48f : (quote.length() > 80 ? 58f : 68f);
+        TextPaint quotePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        quotePaint.setColor(0xFFFFFFFF);
+        quotePaint.setTextSize(quoteSize);
+        quotePaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        StaticLayout quoteLayout = StaticLayout.Builder.obtain(quote, 0, quote.length(), quotePaint, w - 216)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(0f, 1.24f)
+                .setIncludePad(false)
+                .build();
+        float quoteTop = Math.max(460f, (h - quoteLayout.getHeight()) * 0.5f);
+        canvas.save();
+        canvas.translate(108f, quoteTop);
+        quoteLayout.draw(canvas);
+        canvas.restore();
+
+        Paint brandPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        brandPaint.setColor(0x99FFFFFF);
+        brandPaint.setTextSize(30f);
+        brandPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        canvas.drawText("Dan Music", 108f, h - 104f, brandPaint);
+        return bmp;
     }
 
     @Override

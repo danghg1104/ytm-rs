@@ -571,6 +571,7 @@ pub struct App {
     /// The play generation Last.fm and ListenBrainz last heard about, and whether it was
     /// scrobbled.
     scrobble: Option<(u64, bool)>,
+    local_stats_gen: Option<u64>,
     /// Last session's song, restored paused: Play starts it from here.
     resume_at: Option<Duration>,
     /// That song came from another device's queue, so playing it here is a new play.
@@ -1314,6 +1315,7 @@ impl App {
         crate::downloads::set_per_artist(get("download_folder_per_artist").is_some_and(|v| v == "1"));
         crate::downloads::set_cleanup(get("kept_cleanup").is_some_and(|v| v == "1"));
         crate::lastfm::init(backend.data_dir());
+        crate::local_stats::init(backend.data_dir());
         let logged_in = backend.is_logged_in();
         saved::reset(logged_in);
         // Before any request: a song started at launch (dev hooks) must see this setting.
@@ -1369,6 +1371,7 @@ impl App {
             lastfm_busy: Default::default(),
             lastfm_result: Default::default(),
             scrobble: None,
+            local_stats_gen: None,
             resume_at: None,
             resume_counts: false,
             resume_as_song: false,

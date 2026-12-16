@@ -499,6 +499,131 @@ pub fn on_deep_link(mut env: jni::JNIEnv<'_>, url: JString<'_>) {
     }
 }
 
+pub fn pcm16le_to_f32(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .chunks_exact(2)
+        .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+        .collect()
+}
+
+pub fn record_mic(
+    stop: &AtomicBool,
+    tx: &tokio::sync::mpsc::UnboundedSender<crate::recognize::capture::Event>,
+) -> Result<(), crate::recognize::Problem> {
+    use crate::recognize::{Problem, capture::Event};
+    let Some(jni) = JNI_STATE.get() else {
+        return Err(Problem::Unsupported);
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return Err(Problem::Unsupported);
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else {
+        return Err(Problem::Unsupported);
+    };
+    let cls = JClass::from(cls_obj);
+    let rec_local = env
+        .call_static_method(
+            &cls,
+            "openMic",
+            "(Landroid/app/Activity;)Landroid/media/AudioRecord;",
+            &[JValue::Object(jni.context.as_obj())],
+        )
+        .ok()
+        .and_then(|v| v.l().ok())
+        .ok_or(Problem::NoDevice)?;
+    if rec_local.is_null() {
+        return Err(Problem::NoDevice);
+    }
+    let Ok(rec_ref) = env.new_global_ref(&rec_local) else {
+        let _ = env.call_static_method(
+            &cls,
+            "closeMic",
+            "(Landroid/media/AudioRecord;)V",
+            &[JValue::Object(&rec_local)],
+        );
+        return Err(Problem::NoDevice);
+    };
+    let _ = env.delete_local_ref(rec_local);
+    let _ = tx.send(Event::Rate(16_000, 1));
+
+    let mut result = Ok(());
+    while !stop.load(Ordering::Relaxed) {
+        let chunk = env.with_local_frame(8, |env| -> Result<Option<Vec<u8>>, jni::errors::Error> {
+            let res = env.call_static_method(
+                &cls,
+                "readMicChunk",
+                "(Landroid/media/AudioRecord;I)[B",
+                &[JValue::Object(rec_ref.as_obj()), JValue::Int(1600)],
+            )?;
+            let obj = res.l()?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            let bytes = env.convert_byte_array(JByteArray::from(obj))?;
+            Ok(Some(bytes))
+        });
+        match chunk {
+            Ok(Some(bytes)) if !bytes.is_empty() => {
+                let _ = tx.send(Event::Audio(pcm16le_to_f32(&bytes)));
+            }
+            Ok(Some(_)) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => {
+                result = Err(Problem::DeviceChanged);
+                break;
+            }
+        }
+    }
+    let _ = env.call_static_method(
+        &cls,
+        "closeMic",
+        "(Landroid/media/AudioRecord;)V",
+        &[JValue::Object(rec_ref.as_obj())],
+    );
+    result
+}
+
+pub fn share_lyric_card(
+    title: &str,
+    artist: &str,
+    quote: &str,
+    cover_url: Option<&str>,
+    cover_bytes: Option<&[u8]>,
+    accent: egui::Color32,
+) -> bool {
+    let cover_path = cover_bytes.and_then(|bytes| {
+        let path = std::env::temp_dir().join("dan_lyric_cover.bin");
+        std::fs::write(&path, bytes).ok().map(|()| path)
+    });
+    let Some(jni) = JNI_STATE.get() else { return false };
+    let Ok(mut env) = jni.vm.attach_current_thread() else { return false };
+    let Ok(jtitle) = env.new_string(title) else { return false };
+    let Ok(jartist) = env.new_string(artist) else { return false };
+    let Ok(jquote) = env.new_string(quote) else { return false };
+    let Ok(jcpath) = env.new_string(cover_path.as_ref().map_or("", |p| p.to_str().unwrap_or(""))) else { return false };
+    let Ok(jcurl) = env.new_string(cover_url.unwrap_or("")) else { return false };
+    let Ok(cls_obj) = env.new_local_ref(jni.activity_class.as_obj()) else { return false };
+    let cls = JClass::from(cls_obj);
+    let argb = ((i32::from(accent.a())) << 24)
+        | ((i32::from(accent.r())) << 16)
+        | ((i32::from(accent.g())) << 8)
+        | i32::from(accent.b());
+    env.call_static_method(
+        &cls,
+        "shareLyricCard",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V",
+        &[
+            JValue::Object(jni.context.as_obj()),
+            JValue::Object(&jtitle),
+            JValue::Object(&jartist),
+            JValue::Object(&jquote),
+            JValue::Object(&jcpath),
+            JValue::Object(&jcurl),
+            JValue::Int(argb),
+        ],
+    )
+    .is_ok()
+}
+
 pub fn on_environment_state(metered: bool, power_save: bool) {
     let prev_m = NET_METERED.swap(metered, Ordering::Relaxed);
     let prev_p = POWER_SAVE.swap(power_save, Ordering::Relaxed);
@@ -877,7 +1002,7 @@ pub fn volume_from_os(v: f64) -> Option<f32> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{encode_export_batch, is_metered, is_power_save, mime_for_audio, on_environment_state, soft_input_action};
+    use super::{encode_export_batch, is_metered, is_power_save, mime_for_audio, on_environment_state, pcm16le_to_f32, soft_input_action};
 
     #[test]
     fn soft_input_action_resets_only_on_open_focus_switch_or_clear() {
@@ -907,5 +1032,19 @@ mod tests {
         assert!(!is_metered());
         assert!(is_power_save());
         on_environment_state(false, false);
+    }
+
+    #[test]
+    fn pcm16_le_conversion_maps_extremes_and_silence() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0i16.to_le_bytes());
+        bytes.extend_from_slice(&i16::MAX.to_le_bytes());
+        bytes.extend_from_slice(&i16::MIN.to_le_bytes());
+        bytes.push(0xAA); // trailing odd byte ignored cleanly
+        let out = pcm16le_to_f32(&bytes);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], 0.0);
+        assert!(out[1] > 0.999 && out[1] < 1.0);
+        assert_eq!(out[2], -1.0);
     }
 }

@@ -1342,7 +1342,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
         let search_icon = if sl.accent_icon { app.accent_color() } else { theme::text_dim() };
         icon_at(ui, pos2(rect.left() + 22.0, rect.center().y), icon::SEARCH, 17.0, search_icon);
-        let show_recognize = !cfg!(target_os = "android");
+        let show_recognize = true;
         let clearable = !app.search_text.is_empty();
         let right_pad = if show_recognize {
             if clearable { 78.0 } else { 46.0 }

@@ -147,7 +147,11 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
     let _ = reader.join();
     done
 }
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "android")]
+fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
+    crate::media::record_mic(stop, tx)
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
 fn run(_stop: &AtomicBool, _tx: &Tx) -> Result<(), Problem> {
     Err(Problem::Unsupported)
 }

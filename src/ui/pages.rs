@@ -685,6 +685,9 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     let picks = crate::model::quick_picks(&h.shelves, app.locale.hl);
     // Each chip's feed scrolls on its own.
     let chip = h.chips.iter().find(|c| c.selected).map(|c| c.title.as_str());
+    if chip.is_none() {
+        local_stats_home(ui, &app.liked, &mut app.actions, widescreen);
+    }
     let mut hide_title = None;
     for (i, s) in h.shelves.iter().enumerate() {
         if app.hidden_home.contains(&s.title) {
@@ -733,6 +736,56 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
 }
 
 /// A Home section's title as Home shows it.
+fn local_stats_home(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, widescreen: bool) {
+    let Some(snap) = crate::local_stats::snapshot(12) else { return };
+    if !snap.top_artists.is_empty() {
+        ui.label(RichText::new(crate::tr!("nav-top-artists")).font(theme::semibold(15.0)).color(theme::text()));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (artist, count) in snap.top_artists.iter().take(6) {
+                if chip(ui, &format!("{artist} · {count}"), false).clicked() {
+                    acts.push(Action::Go(Page::Search(artist.clone())));
+                }
+            }
+        });
+        ui.add_space(12.0);
+    }
+    let to_card = |t: crate::model::Track, subtitle: String| Card {
+        title: t.title.clone(),
+        subtitle,
+        thumbs: t.thumbs.clone(),
+        target: Target::Song(t),
+        round: false,
+        links: Vec::new(),
+        album: None,
+    };
+    if !snap.top_tracks.is_empty() {
+        let cards: Vec<Card> = snap
+            .top_tracks
+            .into_iter()
+            .map(|(t, c)| {
+                let sub = format!("{} · {c}x", t.artist_line());
+                to_card(t, sub)
+            })
+            .collect();
+        let refs: Vec<&Card> = cards.iter().collect();
+        cards_shelf(ui, liked, acts, "home-local-top", crate::tr!("nav-top-tracks"), None, None, &refs, widescreen, None);
+    }
+    if !snap.rediscover.is_empty() {
+        let cards: Vec<Card> = snap
+            .rediscover
+            .into_iter()
+            .map(|t| {
+                let sub = t.artist_line();
+                to_card(t, sub)
+            })
+            .collect();
+        let refs: Vec<&Card> = cards.iter().collect();
+        cards_shelf(ui, liked, acts, "home-local-rediscover", crate::tr!("nav-rediscover"), None, None, &refs, widescreen, None);
+    }
+}
+
 fn home_label(title: &str) -> &str {
     match title {
         "Listen again" => tr!("nav-listen-again"),

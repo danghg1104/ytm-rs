@@ -241,14 +241,18 @@ impl App {
                 Err(e) => self.toast(crate::tr!("backend-error", operation = "ListenBrainz", error = e.to_string())),
             }
         }
-        let (lastfm, listenbrainz) = (self.lastfm_user.is_some(), self.listenbrainz_user.is_some());
-        if !lastfm && !listenbrainz {
-            return;
-        }
         // A song's music video picked on its switch is still that song.
         let Some(t) = self.heard_song().filter(|_| self.playing() && !self.buffering) else { return };
         let pos = self.audio.status.position();
         let dur = Duration::from_millis(self.audio.status.duration_ms.load(Ordering::Relaxed));
+        if self.local_stats_gen != Some(self.generation) && pos >= Duration::from_secs(20).min(if dur.is_zero() { Duration::from_secs(20) } else { dur / 2 }) {
+            self.local_stats_gen = Some(self.generation);
+            crate::local_stats::record_play(t);
+        }
+        let (lastfm, listenbrainz) = (self.lastfm_user.is_some(), self.listenbrainz_user.is_some());
+        if !lastfm && !listenbrainz {
+            return;
+        }
         let now = crate::unix_secs() as i64;
         let play = crate::lastfm::Scrobble {
             artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),

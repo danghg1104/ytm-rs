@@ -2465,7 +2465,35 @@ fn copied_toast(app: &mut App, copied: Option<karaoke::Copied>) {
     match copied {
         Some(karaoke::Copied::Line) => app.toast(crate::tr!("player-lyric-line-copied")),
         Some(karaoke::Copied::Lyrics) => app.toast(crate::tr!("player-lyrics-copied")),
+        Some(karaoke::Copied::ShareLine(quote)) => share_lyric_card(app, &quote),
         None => {}
+    }
+}
+
+fn share_lyric_card(app: &App, quote: &str) {
+    let Some(track) = app.playing_track() else { return };
+    let artist = track.artist_line();
+    let cover_url = crate::model::pick_thumb(&track.thumbs, 600).map(|t| t.url.as_str());
+    let cover_bytes = crate::downloads::cover(&track.id);
+    crate::media::share_lyric_card(&track.title, &artist, quote, cover_url, cover_bytes.as_deref(), app.accent_color());
+}
+
+fn share_current_lyric_card(app: &App) {
+    let Some((id, set)) = app.lyrics.as_ref() else { return };
+    let Some(lyrics) = app.lyric_prefs.choose(id, set).and_then(|p| set.get(p)) else { return };
+    let t_ms = ((app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64()
+        - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word))
+        * 1000.0)
+        .max(0.0) as i32;
+    let active = (lyrics.sync != Sync::None)
+        .then(|| lyrics.lines.iter().rfind(|l| !l.instrumental && l.start <= t_ms))
+        .flatten()
+        .or_else(|| lyrics.lines.iter().find(|l| !l.instrumental && !crate::lyrics::line_words(l).is_empty()));
+    if let Some(line) = active {
+        let quote = crate::lyrics::line_words(line);
+        if !quote.is_empty() {
+            share_lyric_card(app, &quote);
+        }
     }
 }
 
@@ -2686,6 +2714,9 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
                 app.lyric_view.reset();
             }
         }
+    }
+    if cfg!(target_os = "android") && widgets::menu_action(ui, Some(icon::SPARKLES), crate::tr!("player-share-lyric-card")) {
+        share_current_lyric_card(app);
     }
     if widgets::menu_action(ui, Some(icon::SEARCH), crate::tr!("player-search-lyrics")) {
         app.open_manual_lyrics_dialog();

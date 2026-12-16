@@ -1126,6 +1126,10 @@ fn room(app: &mut App, ui: &mut Ui) {
                 app.toast(crate::tr!("jam-code-copied"));
             }
         });
+        if let Some(qr) = crate::qr::Qr::encode(&crate::jam::share_link(&code)) {
+            ui.add_space(14.0);
+            draw_qr(ui, &qr, 148.0);
+        }
         ui.add_space(16.0);
     });
 
@@ -1196,6 +1200,23 @@ fn room(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(6.0);
     });
+}
+
+fn draw_qr(ui: &mut Ui, qr: &crate::qr::Qr, box_px: f32) {
+    let quiet = 2usize;
+    let total = qr.size + quiet * 2;
+    let cell = (box_px / total as f32).floor().max(2.0);
+    let side = cell * total as f32;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
+    ui.painter().rect_filled(rect, 10.0, Color32::WHITE);
+    for r in 0..qr.size {
+        for c in 0..qr.size {
+            if qr.get(r, c) {
+                let min = rect.min + egui::vec2((c + quiet) as f32 * cell, (r + quiet) as f32 * cell);
+                ui.painter().rect_filled(egui::Rect::from_min_size(min, egui::vec2(cell, cell)), 0.0, Color32::from_gray(18));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

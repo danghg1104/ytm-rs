@@ -83,6 +83,7 @@ mod login {
 }
 mod link;
 mod listenbrainz;
+mod local_stats;
 mod locale;
 mod lyrics;
 mod lyrics_cache;
@@ -102,6 +103,7 @@ mod open;
 mod opus;
 mod playlist_export;
 mod preset;
+mod qr;
 mod recognize;
 mod remote;
 mod shader;

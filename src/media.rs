@@ -428,6 +428,17 @@ pub fn is_power_save() -> bool {
     false
 }
 
+pub fn share_lyric_card(
+    _title: &str,
+    _artist: &str,
+    _quote: &str,
+    _cover_url: Option<&str>,
+    _cover_bytes: Option<&[u8]>,
+    _accent: egui::Color32,
+) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
