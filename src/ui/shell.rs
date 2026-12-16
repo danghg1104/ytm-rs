@@ -192,12 +192,18 @@ pub fn browse_moves(app: &App) -> bool {
     if look.chrome.disc_secs.is_some() || look.chrome.thumb_disc_secs.is_some() {
         return true;
     }
-    if app.flat_bg || app.bg.is_none() || crate::backdrop::shows() || !matches!(page_mode(look), BgMode::Kawarp | BgMode::CoverFullbleed) {
+    if app.flat_bg || crate::backdrop::shows() {
+        return false;
+    }
+    let save = crate::media::is_power_save();
+    if look.background.festive && app.anim_bg && !save {
+        return true;
+    }
+    if app.bg.is_none() || !matches!(page_mode(look), BgMode::Kawarp | BgMode::CoverFullbleed) {
         return false;
     }
     // As `background_clock` and `background` move it.
     let b = &look.background;
-    let save = crate::media::is_power_save();
     let drifts = app.anim_bg && !save && matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0 && app.bg_speed > 0.0;
     drifts || (app.reactive_bg && !save && b.reactive > 0.0)
 }
@@ -305,6 +311,137 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
     if let Some([a, px]) = look.app.page_wash.filter(|_| !light) {
         let c = crate::preset::paint(&look.app.page_wash_color, app.accent_color());
         vgradient(&painter, Rect::from_min_size(screen.min, vec2(screen.width(), px)), theme::with_alpha(c, a), Color32::TRANSPARENT);
+    }
+    if b.festive {
+        if !light {
+            for o in &b.overlays {
+                overlay_light(&painter, screen, o, app.accent_color());
+            }
+        }
+        let anim_t = if app.anim_bg && !crate::media::is_power_save() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+            now
+        } else {
+            0.0
+        };
+        paint_festive_scene(&painter, screen, anim_t, 1.0, light, true);
+    }
+}
+
+/// Deterministic snow position inside `area` at `t` seconds.
+fn snowflake_pos(area: Rect, idx: usize, t: f64) -> (Pos2, f32, f32) {
+    let w = area.width().max(1.0);
+    let h = area.height().max(1.0);
+    let seed_x = ((idx as f32 * 0.618_034 + 0.17).fract() + 1.0).fract();
+    let seed_y = ((idx as f32 * 0.381_966 + 0.43).fract() + 1.0).fract();
+    let speed = 15.0 + (idx % 5) as f32 * 4.5;
+    let sway_amp = 7.0 + (idx % 4) as f32 * 3.5;
+    let sway_freq = 0.45 + (idx % 3) as f32 * 0.18;
+    let phase = idx as f32 * 1.13;
+    let x_off = (seed_x * w + t as f32 * (idx as f32 % 3.0 - 1.0) * 4.0 + (t as f32 * sway_freq + phase).sin() * sway_amp).rem_euclid(w);
+    let y_off = (seed_y * h + t as f32 * speed).rem_euclid(h);
+    let radius = 1.2 + (idx % 4) as f32 * 0.48;
+    let alpha = 0.16 + (idx % 5) as f32 * 0.06;
+    (pos2(area.left() + x_off, area.top() + y_off), radius, alpha)
+}
+
+/// Peaceful Christmas night backdrop: twinkling stars, drifting snow, optional pine silhouette
+/// accents and a warm fairy-light garland along the top edge.
+pub(super) fn paint_festive_scene(painter: &egui::Painter, area: Rect, now: f64, alpha_scale: f32, light: bool, garland_and_pines: bool) {
+    if area.width() < 40.0 || area.height() < 40.0 || alpha_scale <= 0.01 {
+        return;
+    }
+    let snow_color = if light { Color32::from_rgb(138, 166, 204) } else { Color32::from_rgb(236, 244, 255) };
+    let star_color = if light { Color32::from_rgb(214, 154, 48) } else { Color32::from_rgb(255, 224, 150) };
+
+    // Subtle twinkling winter stars in the upper night sky.
+    if !light {
+        for i in 0..14usize {
+            let sx = area.left() + area.width() * ((i as f32 * 0.754_877 + 0.09).fract());
+            let sy = area.top() + 20.0 + area.height() * 0.34 * ((i as f32 * 0.569_840 + 0.21).fract());
+            let tw = 0.5 + 0.5 * (now as f32 * (1.2 + (i % 3) as f32 * 0.35) + i as f32 * 1.9).sin();
+            let a = (0.12 + 0.26 * tw) * alpha_scale;
+            painter.circle_filled(pos2(sx, sy), 1.0 + (i % 2) as f32 * 0.45, theme::with_alpha(star_color, a));
+        }
+    }
+
+    // Minimalist cozy evergreen pines tucked quietly along the bottom corners.
+    if garland_and_pines {
+        let pine_dark = if light { Color32::from_rgb(56, 108, 86) } else { Color32::from_rgb(18, 52, 42) };
+        let pine_mid = if light { Color32::from_rgb(76, 134, 108) } else { Color32::from_rgb(26, 74, 58) };
+        let pine_a = (if light { 0.16 } else { 0.52 }) * alpha_scale;
+        let base_y = area.bottom();
+        let draw_tree = |cx: f32, h: f32, w: f32, tint: Color32, tip_star: bool| {
+            for tier in 0..3 {
+                let f = tier as f32 / 3.0;
+                let top_y = base_y - h * (1.0 - f * 0.52);
+                let bot_y = base_y - h * (0.45 - f * 0.45);
+                let hw = w * (0.34 + f * 0.24);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![pos2(cx, top_y), pos2(cx + hw, bot_y), pos2(cx - hw, bot_y)],
+                    theme::with_alpha(tint, pine_a),
+                    egui::Stroke::NONE,
+                ));
+            }
+            if tip_star {
+                let tw = 0.65 + 0.35 * (now as f32 * 1.6 + cx * 0.03).sin();
+                painter.circle_filled(pos2(cx, base_y - h - 2.0), 4.2, theme::with_alpha(star_color, 0.16 * tw * alpha_scale));
+                painter.circle_filled(pos2(cx, base_y - h - 2.0), 1.8, theme::with_alpha(star_color, 0.72 * tw * alpha_scale));
+            }
+        };
+        draw_tree(area.left() + 34.0, 92.0, 56.0, pine_dark, false);
+        draw_tree(area.left() + 72.0, 68.0, 44.0, pine_mid, true);
+        draw_tree(area.right() - 42.0, 102.0, 62.0, pine_dark, true);
+        draw_tree(area.right() - 86.0, 72.0, 46.0, pine_mid, false);
+    }
+
+    // Gentle snowfall across the view.
+    for i in 0..32usize {
+        let (pos, radius, alpha) = snowflake_pos(area, i, now);
+        let a = alpha * alpha_scale;
+        if i % 5 == 0 {
+            painter.circle_filled(pos, radius * 2.1, theme::with_alpha(snow_color, a * 0.24));
+        }
+        painter.circle_filled(pos, radius, theme::with_alpha(snow_color, a));
+    }
+
+    // Scalloped evergreen string with twinkling warm Christmas lights along the top edge.
+    if garland_and_pines {
+        let margin = 12.0;
+        let span = (area.width() - margin * 2.0).max(40.0);
+        let swags = ((span / 88.0).round() as usize).max(3);
+        let swag_w = span / swags as f32;
+        let wire_color = theme::with_alpha(if light { Color32::from_rgb(46, 98, 70) } else { Color32::from_rgb(38, 86, 62) }, 0.72 * alpha_scale);
+        let mut wire_pts = Vec::with_capacity(swags * 6 + 1);
+        let swag_y = |x: f32| -> f32 {
+            let local = ((x - (area.left() + margin)) / swag_w).fract();
+            let arc = 4.0 * local * (1.0 - local);
+            area.top() + 3.0 + arc * 7.5
+        };
+        let steps = swags * 6;
+        for s in 0..=steps {
+            let x = area.left() + margin + span * (s as f32 / steps as f32);
+            wire_pts.push(pos2(x, swag_y(x)));
+        }
+        painter.add(egui::Shape::Path(egui::epaint::PathShape::line(wire_pts, egui::epaint::PathStroke::new(1.3, wire_color))));
+
+        const BULBS: [Color32; 4] = [
+            Color32::from_rgb(255, 209, 102), // warm candle gold
+            Color32::from_rgb(239, 71, 111),  // holly berry red
+            Color32::from_rgb(82, 183, 136),  // winter pine emerald
+            Color32::from_rgb(255, 243, 214), // soft starlight ivory
+        ];
+        let count = ((span / 32.0).round() as usize).clamp(6, 36);
+        for i in 0..count {
+            let frac = (i as f32 + 0.5) / count as f32;
+            let bx = area.left() + margin + span * frac;
+            let by = swag_y(bx) + 2.5;
+            let tw = 0.55 + 0.45 * (now as f32 * 1.85 + i as f32 * 1.37).sin();
+            let c = BULBS[i % BULBS.len()];
+            painter.circle_filled(pos2(bx, by), 6.2, theme::with_alpha(c, 0.16 * tw * alpha_scale));
+            painter.circle_filled(pos2(bx, by), 2.3, theme::with_alpha(c, (0.68 + 0.30 * tw) * alpha_scale));
+            painter.circle_filled(pos2(bx - 0.5, by - 0.5), 0.85, theme::with_alpha(Color32::WHITE, 0.72 * tw * alpha_scale));
+        }
     }
 }
 
@@ -570,13 +707,13 @@ fn logo_name(ui: &mut Ui, logo: &crate::preset::TopBarLook, accent: Color32) -> 
     let c = if logo.logo_color.is_empty() { theme::text() } else { crate::preset::paint(&logo.logo_color, accent) };
     ui.spacing_mut().item_spacing.x = 0.0;
     if !logo.logo_color2.is_empty() {
-        let r1 = ui.label(egui::RichText::new("Dan ").font(theme::bold(17.0)).color(c)).rect;
+        let r1 = ui.label(egui::RichText::new("Dan").font(theme::bold(17.0)).color(c)).rect;
         // The second colour is for dark pages.
         let last_color = if theme::light() { theme::text() } else { crate::preset::paint(&logo.logo_color2, accent) };
-        let r2 = ui.label(egui::RichText::new("Music").font(theme::bold(17.0)).color(last_color)).rect;
+        let r2 = ui.label(egui::RichText::new("sic").font(theme::bold(17.0)).color(last_color)).rect;
         r1.union(r2)
     } else {
-        ui.label(egui::RichText::new("Dan Music").font(theme::bold(17.0)).color(c)).rect
+        ui.label(egui::RichText::new("Dansic").font(theme::bold(17.0)).color(c)).rect
     }
 }
 
@@ -623,7 +760,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         }
         let logo = app.look().app.top_bar.clone();
         let text_r = if logo.logo_text.is_empty() {
-            ui.label(egui::RichText::new("Dan Music").font(theme::bold(20.0)).color(theme::text())).rect
+            ui.label(egui::RichText::new("Dansic").font(theme::bold(20.0)).color(theme::text())).rect
         } else {
             logo_name(ui, &logo, app.accent_color())
         };
@@ -3714,5 +3851,17 @@ mod tests {
         // Capsule spans 28..=1428, midpoint 728.
         assert_eq!(box_left + w * 0.5, 728.0);
         assert!(box_left + w <= row.min + 1400.0 - 16.0);
+    }
+
+    #[test]
+    fn festive_snowflakes_stay_within_bounds_over_time() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(390.0, 844.0));
+        for t in [0.0, 1.5, 123.45] {
+            for i in 0..32 {
+                let (pos, r, a) = super::snowflake_pos(area, i, t);
+                assert!(area.contains(pos), "flake {i} out of bounds at t={t}: {pos:?}");
+                assert!(r > 0.5 && a > 0.0 && a <= 1.0);
+            }
+        }
     }
 }

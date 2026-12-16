@@ -150,7 +150,7 @@ impl App {
         }
         #[cfg(target_os = "android")]
         {
-            let path = crate::data_dir().join("exports").join("dan-music-settings.json");
+            let path = crate::data_dir().join("exports").join("dansic-settings.json");
             *self.settings_file.lock().unwrap() = Some(Picked::Export(path));
             ctx.request_repaint();
         }
@@ -200,7 +200,7 @@ impl App {
                     Ok(()) => {
                         #[cfg(target_os = "android")]
                         {
-                            if !crate::media::save_document(1, "application/json", "dan-music-settings.json", &path) {
+                            if !crate::media::save_document(1, "application/json", "dansic-settings.json", &path) {
                                 let _ = std::fs::remove_file(&path);
                                 self.toast(crate::tr!("status-settings-export-failed", error = "Android file saver unavailable"));
                             }

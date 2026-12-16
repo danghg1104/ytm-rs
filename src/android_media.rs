@@ -416,7 +416,7 @@ pub fn on_save_done(mut env: jni::JNIEnv<'_>, kind: jint, ok: jni::sys::jboolean
         wake_ui();
     } else if kind >= 2 {
         if let Ok(mut slot) = SAVE_STATUS.lock() {
-            *slot = Some(Err("Không thể xuất nhạc ra Music/Dan Music".to_owned()));
+            *slot = Some(Err("Không thể xuất nhạc ra Music/Dansic".to_owned()));
         }
         wake_ui();
     }

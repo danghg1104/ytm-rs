@@ -232,6 +232,15 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
         for o in &b.overlays {
             super::shell::overlay_light(&painter, rect, o, app.accent_color());
         }
+        if b.festive && shows > 0.001 {
+            let anim_t = if app.anim_bg && !crate::media::is_power_save() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                now
+            } else {
+                0.0
+            };
+            super::shell::paint_festive_scene(&painter, rect, anim_t, 0.68 * shows, false, false);
+        }
     }
     if themed && app.ambient_light && !crate::media::is_power_save() && app.shown_video().is_some() {
         paint_glow(app, ui, rect, clip);

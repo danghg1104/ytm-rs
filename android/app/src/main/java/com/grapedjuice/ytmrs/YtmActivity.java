@@ -579,7 +579,7 @@ public class YtmActivity extends NativeActivity {
             new Thread(() -> {
                 int outcome = writeMediaStoreAudio(activity.getContentResolver(), mime, fileName, srcPath);
                 boolean ok = outcome != EXPORT_FAILED;
-                safeSaveDone(2, ok, ok ? ("Music/Dan Music/" + fileName) : "");
+                safeSaveDone(2, ok, ok ? ("Music/Dansic/" + fileName) : "");
             }).start();
             return;
         }
@@ -633,7 +633,7 @@ public class YtmActivity extends NativeActivity {
                 }
             }
             boolean ok = total > 0 && done > 0;
-            safeSaveDone(3, ok, ok ? ("Music/Dan Music (" + done + "/" + total + ")") : "");
+            safeSaveDone(3, ok, ok ? ("Music/Dansic (" + done + "/" + total + ")") : "");
         }).start();
     }
 
@@ -641,7 +641,7 @@ public class YtmActivity extends NativeActivity {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return EXPORT_FAILED;
         }
-        String relPath = Environment.DIRECTORY_MUSIC + "/Dan Music";
+        String relPath = Environment.DIRECTORY_MUSIC + "/Dansic";
         try (Cursor c = resolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 new String[]{MediaStore.MediaColumns._ID},
@@ -780,7 +780,7 @@ public class YtmActivity extends NativeActivity {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, "dan-lyric-" + System.currentTimeMillis() + ".png");
                 values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
-                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Dan Music");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Dansic");
                 values.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 item = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
                 if (item != null) {
@@ -914,7 +914,7 @@ public class YtmActivity extends NativeActivity {
         brandPaint.setColor(0x99FFFFFF);
         brandPaint.setTextSize(30f);
         brandPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        canvas.drawText("Dan Music", 108f, h - 104f, brandPaint);
+        canvas.drawText("Dansic", 108f, h - 104f, brandPaint);
         return bmp;
     }
 

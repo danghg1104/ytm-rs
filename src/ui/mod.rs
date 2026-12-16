@@ -1618,7 +1618,19 @@ impl App {
             accent: theme::RED,
             // Dev hook: YTM_THEME=<preset id> tries a theme without saving it.
             // The old "Classic theme" switch is the Classic theme now.
-            theme_id: std::env::var("YTM_THEME").ok().or_else(|| get("default_theme").filter(|v| v == "1").map(|_| "classic".to_owned())).or_else(|| get("theme")).unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned()),
+            theme_id: std::env::var("YTM_THEME")
+                .ok()
+                .or_else(|| get("default_theme").filter(|v| v == "1").map(|_| "classic".to_owned()))
+                .or_else(|| {
+                    // Activate the peaceful Christmas edition theme once for existing and fresh installs unless user already switched themes after this rollout.
+                    if get("christmas_2026_applied").is_none() && get("theme").is_none_or(|v| v == crate::preset::DEFAULT_ID) {
+                        Some("christmas".to_owned())
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| get("theme"))
+                .unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned()),
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
@@ -3395,6 +3407,7 @@ impl App {
         }
         if std::env::var_os("YTM_THEME").is_none() {
             storage.set_string("theme", self.theme_id.clone());
+            storage.set_string("christmas_2026_applied", "1".to_owned());
         }
         if dev_var("YTM_FONT").is_none() {
             storage.set_string("font", theme::font_choice());

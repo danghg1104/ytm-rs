@@ -1,0 +1,50 @@
+{
+  "id": "christmas",
+  "name": "Christmas Eve",
+  "creators": ["Dansic"],
+  "blurb": "Peaceful Christmas night with gentle falling snow, warm fairy lights, evergreen pine accents, and golden candlelight glow.",
+  "source": "Dansic Holiday Edition",
+  "accent": "#f2b84b",
+  "background": {
+    "mode": "kawarp",
+    "solid": "#0b1426",
+    "solid_light": "#e4edf8",
+    "np_dim": 0.72,
+    "page_dim": 0.42,
+    "scrim": 0.34,
+    "festive": true,
+    "overlays": [
+      { "color": "#ffd27a", "alpha": 0.14, "x": 0.16, "y": 0.14, "rx": 0.44, "ry": 0.32 },
+      { "color": "#1e6b48", "alpha": 0.22, "x": 0.84, "y": 0.82, "rx": 0.56, "ry": 0.42 },
+      { "color": "#c93b47", "alpha": 0.10, "x": 0.22, "y": 0.84, "rx": 0.44, "ry": 0.34 }
+    ]
+  },
+  "lyrics": {
+    "rem": 16,
+    "glow_color": "#ffd27a",
+    "glow_alpha": 0.28,
+    "opacity_transition": { "secs": 0.195 },
+    "blur_transition": { "secs": 0.35 }
+  },
+  "cover": { "radius": 14, "shadow": 0.55, "shadow_blur": 60 },
+  "now_playing": { "title_align": "left", "title_px": 28, "artist_px": 17 },
+  "chrome": {
+    "bar_height": 86,
+    "bar_radius": 18,
+    "bar_margin": [14, 14],
+    "bar_color": "#101b30",
+    "bar_border_alpha": 0.14
+  },
+  "app": {
+    "page_bg": "same",
+    "sidebar": "glass",
+    "bar_alpha": 0.66,
+    "card_radius": 10,
+    "thumb_radius": 6,
+    "panel_radius": 14,
+    "search_radius": 21,
+    "text_dim": "#b8c4d9",
+    "page_wash": [0.22, 220],
+    "page_wash_color": "#16294a"
+  }
+}

@@ -118,6 +118,8 @@ pub struct Background {
     /// In full screen only, the cover fills the screen as `cover_fullbleed` does, at this
     /// brightness, over this background.
     pub fullscreen_fullbleed: Option<f32>,
+    /// Holiday ambiance: gentle falling snow, warm fairy-light garland, and evergreen accents.
+    pub festive: bool,
 }
 
 impl Background {
@@ -173,6 +175,7 @@ impl Default for Background {
             fullbleed_fade: false,
             video: VideoBackdrop::default(),
             fullscreen_fullbleed: None,
+            festive: false,
         }
     }
 }
@@ -2199,5 +2202,13 @@ mod tests {
         let l = derived_light(Color32::from_rgb(0, 0, 0));
         assert!(l.r() >= 243 && l.g() >= 243 && l.b() >= 243);
         assert_eq!(hex("#ff0000"), Some(Color32::from_rgb(255, 0, 0)));
+    }
+
+    #[test]
+    fn christmas_preset_enables_festive_ambiance() {
+        let p = get("christmas");
+        assert_eq!(p.id, "christmas");
+        assert!(p.background.festive);
+        assert!(cover(&p.id).is_some());
     }
 }

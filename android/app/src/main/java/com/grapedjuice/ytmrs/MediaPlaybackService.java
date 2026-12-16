@@ -66,7 +66,7 @@ public class MediaPlaybackService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService artExecutor = Executors.newSingleThreadExecutor();
 
-    private String currentTitle = "Dan Music";
+    private String currentTitle = "Dansic";
     private String currentArtist = "";
     private String currentAlbum = "";
     private String currentCover = "";
@@ -120,7 +120,7 @@ public class MediaPlaybackService extends Service {
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DanMusic:Playback");
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Dansic:Playback");
             wakeLock.setReferenceCounted(false);
         }
 
@@ -165,7 +165,7 @@ public class MediaPlaybackService extends Service {
                     .build();
         }
 
-        mediaSession = new MediaSession(this, "DanMusic");
+        mediaSession = new MediaSession(this, "Dansic");
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
@@ -352,7 +352,7 @@ public class MediaPlaybackService extends Service {
             return;
         }
         MediaMetadata.Builder meta = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle.isEmpty() ? "Dan Music" : currentTitle)
+                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle.isEmpty() ? "Dansic" : currentTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist);
         if (!currentAlbum.isEmpty()) {
             meta.putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum);
@@ -398,7 +398,7 @@ public class MediaPlaybackService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
 
-        builder.setContentTitle(currentTitle.isEmpty() ? "Dan Music" : currentTitle)
+        builder.setContentTitle(currentTitle.isEmpty() ? "Dansic" : currentTitle)
                 .setContentText(currentArtist)
                 .setSmallIcon(R.drawable.ic_stat_dan_music)
                 .setOngoing(currentPlaying)
@@ -433,7 +433,7 @@ public class MediaPlaybackService extends Service {
                     "Playback",
                     NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Dan Music playback controls");
+            channel.setDescription("Dansic playback controls");
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
