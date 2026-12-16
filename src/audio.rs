@@ -1089,6 +1089,9 @@ struct Fading {
     tail_beat: Option<automix::BeatGrid>,
     /// Outgoing track timestamp (ms) when the crossfade boundary started.
     mix_start_ms: u32,
+    /// Outgoing vocal density (`0..=255`) and energy (`0..=1`) for Auto DJ recipe.
+    tail_vocal: u8,
+    tail_energy: f32,
 }
 
 /// Next track pre-opened & warmed in RAM for zero-latency dual-deck crossfade handoff.
@@ -1138,6 +1141,9 @@ struct ScannedTail {
     tail: Tail,
     bpm: Option<f32>,
     beat: Option<automix::BeatGrid>,
+    suggested_out_ms: Option<u32>,
+    vocal: u8,
+    energy: f32,
 }
 
 /// How much of a song's end is looked at for where its music ends.
@@ -1180,7 +1186,17 @@ impl Tail {
         let (dbs, rms, mono) = levels_rms_and_mono(&mut d, ch, rate);
         let tail = Self::measure(&dbs, TAIL_WINDOW);
         let analysis = automix::analyze_tail_full(&rms, &mono, rate, TAIL_WINDOW, from);
-        Some((ScannedTail { tail, bpm: analysis.bpm, beat: analysis.tail_beat }, analysis))
+        Some((
+            ScannedTail {
+                tail,
+                bpm: analysis.bpm,
+                beat: analysis.tail_beat,
+                suggested_out_ms: analysis.suggested_out_ms,
+                vocal: analysis.tail_vocal,
+                energy: analysis.energy,
+            },
+            analysis,
+        ))
     }
 
     /// It's fading out by itself through at least half of what's `left` of its music.
@@ -1202,6 +1218,27 @@ fn effective_mix_end(length: Option<Duration>, tail: Option<Tail>, next_mix: Opt
         return Some(length.map_or(custom, |len| custom.min(len)));
     }
     music_end(length, tail)
+}
+
+/// Phrase-aware endpoint for AutoMix: uses `suggested_out_ms` (beat-snapped low-vocal tail)
+/// when no manual `mix_out_ms` is set and it sits inside the final 26s..2s before `music_end`.
+fn effective_automix_end(
+    length: Option<Duration>,
+    scanned: Option<ScannedTail>,
+    next_mix: Option<NextMixSpec>,
+    is_automix: bool,
+) -> Option<Duration> {
+    if next_mix.and_then(|m| m.mix_out_ms).is_some() || !is_automix {
+        return effective_mix_end(length, scanned.map(|s| s.tail), next_mix);
+    }
+    let end = music_end(length, scanned.map(|s| s.tail))?;
+    if let Some(sug_ms) = scanned.and_then(|s| s.suggested_out_ms) {
+        let sug = Duration::from_millis(u64::from(sug_ms));
+        if sug + Duration::from_secs(2) <= end && sug + Duration::from_secs(26) >= end {
+            return Some(sug);
+        }
+    }
+    Some(end)
 }
 
 /// Drops an exact `duration` of whole audio frames from `src` without stopping on low levels.
@@ -1820,7 +1857,7 @@ fn put_in<S: rodio::Source + Send + 'static>(player: &mut Player, mixer: &Mixer,
         // Its own `norm`: a volume change sets a fading song's from its `shared`, none here,
         // which would turn the playing one's normalization off.
         let norm = Arc::new(AtomicU32::new(norm.load(Ordering::Relaxed)));
-        fading.push(Fading { player: old, shared: None, norm, out: old_out, mix_eq: Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS)), waiting: None, outro: false, tail_bpm: None, tail_beat: None, mix_start_ms: 0 });
+        fading.push(Fading { player: old, shared: None, norm, out: old_out, mix_eq: Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS)), waiting: None, outro: false, tail_bpm: None, tail_beat: None, mix_start_ms: 0, tail_vocal: 0, tail_energy: 0.4 });
     }
 }
 
@@ -2395,7 +2432,7 @@ fn run(
                             manual_in_ms
                         };
                         let skipped = skip_exact(&mut decoder, ch, rate, Duration::from_millis(u64::from(aligned_ms)));
-                        let hmix = in_grid.map(|g| automix::TrackMix { bpm: Some(g.bpm), energy: 0.5, beat: Some(g) });
+                        let hmix = in_grid.map(|g| automix::TrackMix { bpm: Some(g.bpm), energy: 0.5, beat: Some(g), vocal: 0 });
                         (skipped, hmix)
                     } else if matches!(style, CrossfadeStyle::AutoMix | CrossfadeStyle::FilterSweep) {
                         let limit = avail.min(MAX_SMART_LEAD);
@@ -2417,8 +2454,14 @@ fn run(
                 };
                 let mut mix_ratio = None;
                 let mut mix_crossfade = crossfade;
+                let mut auto_out_eq_bits = EqTrim::DEFAULT_BITS;
+                let mut auto_in_eq_bits = EqTrim::DEFAULT_BITS;
+                let mut effective_style = style;
                 if style == CrossfadeStyle::AutoMix && has_waiting && !s.feed {
-                    let out_bpm = fading.iter().find(|f| f.waiting.is_some()).and_then(|f| f.tail_bpm);
+                    let out_wait = fading.iter().find(|f| f.waiting.is_some());
+                    let out_bpm = out_wait.and_then(|f| f.tail_bpm);
+                    let out_vocal = out_wait.map_or(0, |f| f.tail_vocal);
+                    let out_energy = out_wait.map_or(0.4, |f| f.tail_energy);
                     let in_bpm = if at.is_zero() {
                         head_mix.and_then(|m| m.bpm)
                     } else if s.head_in_memory() >= at + Duration::from_secs(5) {
@@ -2429,19 +2472,28 @@ fn run(
                     if staged_mix.is_none_or(|m| m.duration_ms == 0) {
                         mix_crossfade = automix::phrase_crossfade_ms(crossfade, out_bpm, in_bpm);
                     }
+                    if staged_mix.is_none() {
+                        let in_vocal = head_mix.map_or(0, |m| m.vocal);
+                        let in_energy = head_mix.map_or(0.45, |m| m.energy);
+                        let (auto_style, out_eq, in_eq, duck) =
+                            automix::auto_pair_recipe(out_vocal, in_vocal, out_bpm, in_bpm, out_energy, in_energy);
+                        effective_style = auto_style;
+                        auto_out_eq_bits = out_eq.pack(duck);
+                        auto_in_eq_bits = in_eq.pack(false);
+                    }
                     let start_ratio = automix::tempo_match_ratio(out_bpm, in_bpm);
                     if (start_ratio - 1.0).abs() > 1e-4 {
                         mix_ratio = Some((Arc::new(AtomicU32::new(start_ratio.to_bits())), start_ratio));
                     }
-                    log::debug!("audio: AutoMix out={out_bpm:?} in={in_bpm:?} fade={mix_crossfade}ms ratio={start_ratio:.3}");
+                    log::debug!("audio: AutoMix({effective_style:?}) out={out_bpm:?} in={in_bpm:?} fade={mix_crossfade}ms ratio={start_ratio:.3}");
                 }
                 let mut fade_in = 0;
-                let out_eq_bits = staged_mix.map_or(EqTrim::DEFAULT_BITS, |m| m.out_eq.pack(m.vocal_duck));
-                let in_eq_bits = staged_mix.map_or(EqTrim::DEFAULT_BITS, |m| m.in_eq.pack(false));
+                let out_eq_bits = staged_mix.map_or(auto_out_eq_bits, |m| m.out_eq.pack(m.vocal_duck));
+                let in_eq_bits = staged_mix.map_or(auto_in_eq_bits, |m| m.in_eq.pack(false));
                 for f in fading.iter_mut().filter(|f| f.waiting.is_some()) {
                     f.mix_eq.store(out_eq_bits, Ordering::Relaxed);
-                    fade_in = f.start(mix_crossfade, style);
-                    log::debug!("audio: {style:?} crossfade into generation {generation} over {fade_in} ms, {lead:?} skipped");
+                    fade_in = f.start(mix_crossfade, effective_style);
+                    log::debug!("audio: {effective_style:?} crossfade into generation {generation} over {fade_in} ms, {lead:?} skipped");
                 }
                 if fade_in > 0 {
                     status.mix_started_ms.store(now_ms(), Ordering::Relaxed);
@@ -2460,7 +2512,7 @@ fn run(
                     tempo(decoder, position_start, &song_ms)
                 };
                 let mut meter = Meter::new(tempo_src, status.clone(), 0, fade_out.clone())
-                    .with_fade_in(fade_in, style)
+                    .with_fade_in(fade_in, effective_style)
                     .with_mix_eq(mix_eq.clone())
                     .with_norm(norm.clone());
                 if let Some((ratio_atom, start_ratio)) = mix_ratio {
@@ -2703,12 +2755,13 @@ fn run(
                 let (pos, known) = (song_pos(&song_ms), scanned.map(|s| s.tail));
                 let tail_bpm = scanned.and_then(|s| s.bpm);
                 let tail_beat = scanned.and_then(|s| s.beat);
+                let (tail_vocal, tail_energy) = scanned.map_or((0, 0.4), |s| (s.vocal, s.energy));
                 let end = effective_mix_end(length, known, pending_mix);
                 let left = end.map(|e| e.saturating_sub(pos).div_f32(status.speed()));
                 let outro = known.zip(end).is_some_and(|(t, e)| t.outro(e.saturating_sub(pos)));
                 log::debug!("audio: handing off from generation {current}, {left:?} left (ends {known:?}, bpm {tail_bpm:?}, in its outro: {outro})");
                 let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), left)), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32 });
+                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), left)), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32, tail_vocal, tail_energy });
                 current = 0;
                 prepared_seek = Prepared::default();
                 status.playing.store(false, Ordering::Relaxed);
@@ -2746,7 +2799,7 @@ fn run(
                     if current != 0 && !player.is_paused() && !player.empty() {
                         fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: None, outro: false, tail_bpm: None, tail_beat: None, mix_start_ms: 0 });
+                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: None, outro: false, tail_bpm: None, tail_beat: None, mix_start_ms: 0, tail_vocal: 0, tail_energy: 0.4 });
                     } else {
                         clear(&mut player, &output);
                     }
@@ -3096,13 +3149,14 @@ fn run(
             }
             let manual_out = current_next_mix.and_then(|m| m.mix_out_ms).is_some();
             let min_track_len = if manual_out { crossfade } else { crossfade * 2 };
+            let is_automix = current_next_mix.and_then(|m| m.style).unwrap_or_else(|| CrossfadeStyle::from_bits(status.crossfade_style.load(Ordering::Relaxed))) == CrossfadeStyle::AutoMix;
             if !ending_sent
                 && fades
                 && !status.hushed.load(Ordering::Relaxed)
                 && !status.stop_at_end.load(Ordering::Relaxed)
                 // A song with hardly any music before its silence crossfades from its
                 // end, as before.
-                && let Some(end) = effective_mix_end(length, tail_known(&tail).map(|s| s.tail), current_next_mix)
+                && let Some(end) = effective_automix_end(length, tail_known(&tail), current_next_mix, is_automix)
                     .filter(|e| *e > min_track_len)
                     .or(length)
                 && end > min_track_len
@@ -3120,10 +3174,11 @@ fn run(
                         pending_mix = current_next_mix;
                         let scanned = tail_known(&tail);
                         let (known, tail_bpm, tail_beat) = (scanned.map(|s| s.tail), scanned.and_then(|s| s.bpm), scanned.and_then(|s| s.beat));
+                        let (tail_vocal, tail_energy) = scanned.map_or((0, 0.4), |s| (s.vocal, s.energy));
                         let left = end.saturating_sub(pos).div_f32(status.speed());
                         let outro = known.is_some_and(|t| t.outro(end.saturating_sub(pos)));
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), Some(left))), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32 });
+                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), Some(left))), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32, tail_vocal, tail_energy });
                         current = 0;
                         prepared_seek = Prepared::default();
                         let _ = tx.send(AudioCmd::Start { generation: staged.generation, decoder, shared: staged.shared, at: Duration::ZERO });
@@ -3141,7 +3196,7 @@ fn run(
             }
             // Stage the next song's decoder ahead of the end for zero-latency gapless or dual-deck crossfade.
             let stage_before = crossfade + GAPLESS_STAGE_BEFORE.mul_f32(status.speed());
-            let stage_target = if fades { effective_mix_end(length, tail_known(&tail).map(|s| s.tail), current_next_mix).or(length) } else { length };
+            let stage_target = if fades { effective_automix_end(length, tail_known(&tail), current_next_mix, is_automix).or(length) } else { length };
             if !prepare_sent
                 && queued.is_none()
                 && staged_mix_deck.is_none()
@@ -3728,6 +3783,8 @@ mod tests {
             tail_bpm: None,
             tail_beat: None,
             mix_start_ms: 0,
+            tail_vocal: 0,
+            tail_energy: 0.4,
         };
         // (Less a moment: the time since the handoff.)
         let about = |ms: u32| ms - 100..=ms;

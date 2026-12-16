@@ -87,7 +87,6 @@ pub struct BeatGrid {
 
 impl BeatGrid {
     /// Snap `target_ms` to the nearest beat timestamp on this grid.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn nearest_beat_ms(self, target_ms: u32) -> u32 {
         if !self.beat_ms.is_finite() || self.beat_ms <= 50.0 {
             return target_ms;
@@ -418,6 +417,8 @@ pub struct TrackMix {
     pub energy: f32,
     /// Optional periodic beatgrid detected from the slice.
     pub beat: Option<BeatGrid>,
+    /// Mid-band (`300–3400 Hz`) vocal presence density (`0..=255`).
+    pub vocal: u8,
 }
 
 /// Normalize a candidate tempo into the ergonomic DJ mixing octave `[70, 170]` BPM.
@@ -600,13 +601,37 @@ pub fn estimate_beatgrid(
 /// Inspect a `Tail` ring of RMS levels recorded over `window_secs` seconds.
 pub fn analyze_tail_levels(levels: &[f32], window_secs: f32) -> TrackMix {
     if levels.is_empty() || window_secs <= 0.0 {
-        return TrackMix { bpm: None, energy: 0.35, beat: None };
+        return TrackMix { bpm: None, energy: 0.35, beat: None, vocal: 0 };
     }
     let frame_hz = levels.len() as f32 / window_secs;
     let sum_sq: f32 = levels.iter().map(|&v| v * v).sum();
     let energy = (sum_sq / levels.len() as f32).sqrt().clamp(0.0, 1.0);
     let bpm = estimate_bpm_from_envelope(levels, frame_hz);
-    TrackMix { bpm, energy, beat: None }
+    TrackMix { bpm, energy, beat: None, vocal: 0 }
+}
+
+/// Fast time-domain mid-band (`300–3400 Hz`) vocal density estimate (`0..=255`) without FFT overhead.
+fn quick_vocal_density(mono: &[f32], sample_rate: u32) -> u8 {
+    if mono.is_empty() || sample_rate < 8000 {
+        return 0;
+    }
+    let dt = 1.0 / sample_rate as f32;
+    let hp_rc = 1.0 / (std::f32::consts::TAU * 300.0);
+    let lp_rc = 1.0 / (std::f32::consts::TAU * 3400.0);
+    let hp_a = hp_rc / (hp_rc + dt);
+    let lp_a = dt / (lp_rc + dt);
+    let (mut prev_in, mut hp, mut lp, mut tot_sq, mut mid_sq) = (0.0f32, 0.0f32, 0.0f32, 0.0f64, 0.0f64);
+    for &s in mono {
+        hp = hp_a * (hp + s - prev_in);
+        prev_in = s;
+        lp += lp_a * (hp - lp);
+        tot_sq += f64::from(s * s);
+        mid_sq += f64::from(lp * lp);
+    }
+    if tot_sq <= 1e-8 {
+        return 0;
+    }
+    ((mid_sq / tot_sq).sqrt() * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// Pick a Spotify-style smart cue-in point from an RMS intro envelope (`frame_hz`):
@@ -698,8 +723,10 @@ pub fn detect_smart_cue_in(shared: &Arc<Shared>, max_scan: Duration) -> (Duratio
         &frame_levels[..]
     };
     let beat = estimate_beatgrid(&mono, sr as u32, &frame_levels, 50.0, 0);
+    let vocal = quick_vocal_density(&mono, sr as u32);
     let mix = (tail.len() >= 45).then(|| {
         let mut m = analyze_tail_levels(tail, tail.len() as f32 / 50.0);
+        m.vocal = vocal;
         if let Some(g) = beat {
             m.bpm = Some(g.bpm);
             m.beat = Some(g);
@@ -786,8 +813,9 @@ pub fn analyze_tail_full(
     let tail_hz = if tail_window.as_secs_f32() > 0.0 { 1.0 / tail_window.as_secs_f32() } else { 20.0 };
     let (key, tail_vocal, vocal_ratios) = analyze_mono_spectrum(mono, sample_rate);
     let chunk_secs = ANALYSIS_FFT_N as f32 / sample_rate.max(1) as f32;
-    let suggested_out_ms = find_low_vocal_tail_ms(&vocal_ratios, chunk_secs, rms, tail_hz, scanned_from);
+    let raw_out = find_low_vocal_tail_ms(&vocal_ratios, chunk_secs, rms, tail_hz, scanned_from);
     let tail_beat = estimate_beatgrid(mono, sample_rate, rms, tail_hz, scanned_from.as_millis() as u32);
+    let suggested_out_ms = raw_out.map(|ms| tail_beat.map_or(ms, |g| g.nearest_beat_ms(ms)));
     TrackAnalysis {
         bpm: tail_beat.map(|g| g.bpm).or(mix.bpm),
         key,
@@ -886,6 +914,37 @@ pub fn phase_align_offset_ms(
     } else {
         base_in_ms
     }
+}
+
+/// Choose an automatic DJ transition style, 3-band EQ trims, and vocal-ducking flag for an AutoMix pair.
+pub fn auto_pair_recipe(
+    out_vocal: u8,
+    in_vocal: u8,
+    out_bpm: Option<f32>,
+    in_bpm: Option<f32>,
+    out_energy: f32,
+    in_energy: f32,
+) -> (CrossfadeStyle, super::EqTrim, super::EqTrim, bool) {
+    let vocal_duck = out_vocal >= 115 && in_vocal >= 115;
+    let out_eq = if vocal_duck {
+        super::EqTrim { low: 100, mid: 100, high: 94 }
+    } else {
+        super::EqTrim::default()
+    };
+    let in_eq = if out_energy >= 0.48 && in_energy >= 0.48 {
+        super::EqTrim { low: 82, mid: 100, high: 100 }
+    } else {
+        super::EqTrim::default()
+    };
+    let tight_bpm = out_bpm.zip(in_bpm).is_some_and(|(a, b)| a > 10.0 && b > 10.0 && (b / a - 1.0).abs() <= 0.025);
+    let style = if in_energy > out_energy + 0.16 {
+        CrossfadeStyle::Rise
+    } else if tight_bpm && in_energy >= 0.58 && out_energy < 0.45 {
+        CrossfadeStyle::DropCut
+    } else {
+        CrossfadeStyle::AutoMix
+    };
+    (style, out_eq, in_eq, vocal_duck)
 }
 
 /// Snap a base crossfade duration to an even musical phrase (`4, 8, 12, 16, 24, 32` beats)
@@ -1453,5 +1512,19 @@ mod tests {
         assert_eq!(phase_align_offset_ms(Some(og), 180_200, Some(ig), 0, 100), 0);
         // Missing grid falls back cleanly.
         assert_eq!(phase_align_offset_ms(None, 180_200, Some(ig), 300, 1200), 300);
+    }
+
+    #[test]
+    fn auto_pair_recipe_selects_rise_drop_cut_and_vocal_duck_cleanly() {
+        let (rise_style, _, _, duck) = auto_pair_recipe(150, 140, Some(122.0), Some(123.0), 0.35, 0.65);
+        assert_eq!(rise_style, CrossfadeStyle::Rise);
+        assert!(duck);
+
+        let (drop_style, _, _, no_duck) = auto_pair_recipe(60, 80, Some(126.0), Some(128.0), 0.32, 0.68);
+        assert_eq!(drop_style, CrossfadeStyle::DropCut);
+        assert!(!no_duck);
+
+        let (_, _, bass_trim, _) = auto_pair_recipe(120, 120, Some(120.0), Some(120.0), 0.55, 0.60);
+        assert_eq!(bass_trim.low, 82);
     }
 }
