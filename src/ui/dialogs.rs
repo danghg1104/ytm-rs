@@ -44,6 +44,9 @@ pub(super) struct MixEditor {
     pub(super) mix_in_secs: u32,
     pub(super) duration_secs: u32,
     pub(super) style: crate::audio::CrossfadeStyle,
+    pub(super) out_eq: crate::audio::EqTrim,
+    pub(super) in_eq: crate::audio::EqTrim,
+    pub(super) vocal_duck: bool,
     pub(super) has_saved: bool,
 }
 
@@ -60,13 +63,16 @@ impl MixEditor {
         } else {
             app.crossfade_style
         };
-        let (custom_out, mix_out_secs, mix_in_secs, duration_secs, style, has_saved) = match existing {
+        let (custom_out, mix_out_secs, mix_in_secs, duration_secs, style, out_eq, in_eq, vocal_duck, has_saved) = match existing {
             Some(m) => (
                 m.mix_out_ms.is_some(),
                 m.mix_out_ms.map_or(from_duration_secs.saturating_sub(8).max(10), |ms| (ms / 1000).clamp(10, from_duration_secs)),
                 (m.mix_in_ms / 1000).min((to_duration_secs / 2).clamp(15, 90)),
                 (m.duration_ms / 1000).clamp(1, 15),
                 m.style,
+                m.out_eq,
+                m.in_eq,
+                m.vocal_duck,
                 true,
             ),
             None => (
@@ -75,6 +81,9 @@ impl MixEditor {
                 0,
                 app.crossfade_secs.clamp(2, 15),
                 default_style,
+                crate::audio::EqTrim::default(),
+                crate::audio::EqTrim::default(),
+                true,
                 false,
             ),
         };
@@ -93,6 +102,9 @@ impl MixEditor {
             mix_in_secs,
             duration_secs,
             style,
+            out_eq,
+            in_eq,
+            vocal_duck,
             has_saved,
         }
     }
@@ -103,6 +115,9 @@ impl MixEditor {
             mix_in_ms: self.mix_in_secs * 1000,
             duration_ms: self.duration_secs.clamp(1, 15) * 1000,
             style: self.style,
+            out_eq: self.out_eq,
+            in_eq: self.in_eq,
+            vocal_duck: self.vocal_duck,
         }
         .clamped()
     }
@@ -1937,6 +1952,9 @@ mod tests {
             mix_in_secs: 10,
             duration_secs: 6,
             style: crate::audio::CrossfadeStyle::FilterSweep,
+            out_eq: crate::audio::EqTrim::default(),
+            in_eq: crate::audio::EqTrim::default(),
+            vocal_duck: true,
             has_saved: false,
         };
         assert_eq!(editor.preview_seek_secs(), 170);

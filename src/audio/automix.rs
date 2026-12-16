@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::Track;
 use crate::stream::{self, Shared};
 
-use super::{CrossfadeStyle, NextMixSpec};
+use super::{CrossfadeStyle, EqTrim, NextMixSpec};
 
 /// Harmonic DJ key on the Camelot Wheel (`1A..=12A` Minor, `1B..=12B` Major).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -278,6 +278,10 @@ pub fn find_low_vocal_tail_ms(
     None
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Per-pair custom DJ mix settings (`from_track_id -> to_track_id`), persisted on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManualMix {
@@ -289,6 +293,15 @@ pub struct ManualMix {
     pub duration_ms: u32,
     /// Transition EQ / curve style for this pair.
     pub style: CrossfadeStyle,
+    /// Outgoing track 3-band EQ multiplier during the overlap (`0..=150`, `100` = unity).
+    #[serde(default)]
+    pub out_eq: EqTrim,
+    /// Incoming track 3-band EQ multiplier during the overlap (`0..=150`, `100` = unity).
+    #[serde(default)]
+    pub in_eq: EqTrim,
+    /// Attenuate outgoing vocals (~160–2800 Hz) while incoming track enters so two vocals don't clash.
+    #[serde(default = "default_true")]
+    pub vocal_duck: bool,
 }
 
 impl Default for ManualMix {
@@ -298,6 +311,9 @@ impl Default for ManualMix {
             mix_in_ms: 0,
             duration_ms: 6000,
             style: CrossfadeStyle::BassSwap,
+            out_eq: EqTrim::default(),
+            in_eq: EqTrim::default(),
+            vocal_duck: true,
         }
     }
 }
@@ -306,6 +322,8 @@ impl ManualMix {
     pub fn clamped(mut self) -> Self {
         self.duration_ms = self.duration_ms.clamp(1000, 15_000);
         self.mix_out_ms = self.mix_out_ms.filter(|&ms| ms >= 2000);
+        self.out_eq = self.out_eq.clamped();
+        self.in_eq = self.in_eq.clamped();
         self
     }
 
@@ -316,6 +334,9 @@ impl ManualMix {
             mix_in_ms: m.mix_in_ms,
             duration_ms: m.duration_ms,
             style: Some(m.style),
+            out_eq: m.out_eq,
+            in_eq: m.in_eq,
+            vocal_duck: m.vocal_duck,
         }
     }
 }
@@ -976,18 +997,34 @@ mod tests {
             mix_in_ms: 10_500,
             duration_ms: 400,
             style: CrossfadeStyle::FilterSweep,
+            out_eq: EqTrim { low: 80, mid: 180, high: 95 },
+            in_eq: EqTrim { low: 110, mid: 100, high: 120 },
+            vocal_duck: false,
         };
         let clamped = raw.clamped();
         assert_eq!(clamped.duration_ms, 1000);
         assert_eq!(clamped.mix_out_ms, Some(185_000));
+        assert_eq!(clamped.out_eq.mid, 150);
+        assert!(!clamped.vocal_duck);
         let spec = raw.to_spec();
         assert_eq!(spec.duration_ms, 1000);
         assert_eq!(spec.mix_in_ms, 10_500);
         assert_eq!(spec.style, Some(CrossfadeStyle::FilterSweep));
+        assert_eq!(spec.out_eq, EqTrim { low: 80, mid: 150, high: 95 });
+        assert_eq!(spec.in_eq, EqTrim { low: 110, mid: 100, high: 120 });
+        assert!(!spec.vocal_duck);
 
         let json = serde_json::to_string(&clamped).unwrap();
         let back: ManualMix = serde_json::from_str(&json).unwrap();
         assert_eq!(back, clamped);
+
+        // Legacy persisted JSON without Stage 3 EQ / vocal_duck fields loads with sensible defaults.
+        let legacy_json = r#"{"mix_out_ms":180000,"mix_in_ms":8000,"duration_ms":6000,"style":"BassSwap"}"#;
+        let legacy: ManualMix = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.out_eq, EqTrim::default());
+        assert_eq!(legacy.in_eq, EqTrim::default());
+        assert!(legacy.vocal_duck);
+
         assert_eq!(pair_key("idA", "idB"), "idA->idB");
     }
 

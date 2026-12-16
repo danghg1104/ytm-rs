@@ -318,6 +318,48 @@ impl AudioStatus {
     }
 }
 
+/// 3-band EQ trim applied during a transition (`0..=150` percent per band; `100` = flat).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct EqTrim {
+    pub low: u8,
+    pub mid: u8,
+    pub high: u8,
+}
+
+impl Default for EqTrim {
+    fn default() -> Self {
+        Self { low: 100, mid: 100, high: 100 }
+    }
+}
+
+impl EqTrim {
+    pub const DEFAULT_BITS: u32 = 100 | (100 << 8) | (100 << 16);
+
+    pub fn clamped(self) -> Self {
+        Self {
+            low: self.low.min(150),
+            mid: self.mid.min(150),
+            high: self.high.min(150),
+        }
+    }
+
+    pub fn pack(self, vocal_duck: bool) -> u32 {
+        let c = self.clamped();
+        u32::from(c.low)
+            | (u32::from(c.mid) << 8)
+            | (u32::from(c.high) << 16)
+            | (u32::from(vocal_duck) << 24)
+    }
+
+    fn unpack(bits: u32) -> (f32, f32, f32, bool) {
+        let low = ((bits & 0xFF).min(150)) as f32 / 100.0;
+        let mid = (((bits >> 8) & 0xFF).min(150)) as f32 / 100.0;
+        let high = (((bits >> 16) & 0xFF).min(150)) as f32 / 100.0;
+        let vocal_duck = ((bits >> 24) & 1) != 0;
+        (low, mid, high, vocal_duck)
+    }
+}
+
 /// Per-transition mix override applied on the next song boundary (manual or smart mix).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NextMixSpec {
@@ -329,6 +371,12 @@ pub struct NextMixSpec {
     pub duration_ms: u32,
     /// Style override (`None` = use global crossfade style).
     pub style: Option<CrossfadeStyle>,
+    /// Outgoing track 3-band EQ trim across transition (`100` = flat).
+    pub out_eq: EqTrim,
+    /// Incoming track 3-band EQ trim at entry (`100` = flat).
+    pub in_eq: EqTrim,
+    /// Duck outgoing Mid vocal band cleanly during middle of overlap.
+    pub vocal_duck: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -339,7 +387,10 @@ pub enum CrossfadeStyle {
     /// curve kept it near full volume for half the fade).
     #[default]
     Linear = 0,
+    Rise = 1 << 27,
     FilterSweep = 1 << 28,
+    #[serde(rename = "drop-cut")]
+    DropCut = (1 << 27) | (1 << 28),
     Smooth = 1 << 29,
     BassSwap = 1 << 30,
     /// Constant-power blend + middle-third bass swap + beat-cue & tempo-match glide.
@@ -348,11 +399,21 @@ pub enum CrossfadeStyle {
 }
 
 impl CrossfadeStyle {
-    pub const ALL: [Self; 5] = [Self::Linear, Self::Smooth, Self::BassSwap, Self::FilterSweep, Self::AutoMix];
+    pub const ALL: [Self; 7] = [
+        Self::Linear,
+        Self::Smooth,
+        Self::BassSwap,
+        Self::FilterSweep,
+        Self::Rise,
+        Self::DropCut,
+        Self::AutoMix,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Linear => crate::tr!("settings-crossfade-linear"),
+            Self::Rise => crate::tr!("settings-crossfade-rise"),
+            Self::DropCut => crate::tr!("settings-crossfade-drop-cut"),
             Self::FilterSweep => crate::tr!("settings-crossfade-filter-sweep"),
             Self::Smooth => crate::tr!("settings-crossfade-smooth"),
             Self::BassSwap => crate::tr!("settings-crossfade-bass-swap"),
@@ -363,6 +424,8 @@ impl CrossfadeStyle {
     pub fn key(self) -> &'static str {
         match self {
             Self::Linear => "linear",
+            Self::Rise => "rise",
+            Self::DropCut => "drop-cut",
             Self::FilterSweep => "filter-sweep",
             Self::Smooth => "smooth",
             Self::BassSwap => "bass-swap",
@@ -377,6 +440,8 @@ impl CrossfadeStyle {
     fn from_bits(fade: u32) -> Self {
         match fade & STYLE_MASK {
             x if x == Self::AutoMix as u32 => Self::AutoMix,
+            x if x == Self::DropCut as u32 => Self::DropCut,
+            x if x == Self::Rise as u32 => Self::Rise,
             x if x == Self::FilterSweep as u32 => Self::FilterSweep,
             x if x == Self::Smooth as u32 => Self::Smooth,
             x if x == Self::BassSwap as u32 => Self::BassSwap,
@@ -391,6 +456,16 @@ impl CrossfadeStyle {
             Self::Smooth => {
                 let gain = smooth(x);
                 FadeGains { full: gain, bass: gain }
+            }
+            // Rising DJ tension: opens mids/highs steadily while saving low punch for peak drop.
+            Self::Rise => {
+                let x = x.clamp(0.0, 1.0);
+                FadeGains { full: x.powf(1.55), bass: smooth(((x - 0.35) / 0.55).clamp(0.0, 1.0)) }
+            }
+            // Drop Transition: sharp musical release/drop at the 72% beat boundary for EDM/Dance.
+            Self::DropCut => {
+                let drop = smooth(((x - 0.70) / 0.18).clamp(0.0, 1.0));
+                FadeGains { full: drop, bass: smooth(((x - 0.72) / 0.15).clamp(0.0, 1.0)) }
             }
             // Keep the transition's regular blend above the bass, and exchange the bass
             // itself over the middle 40% so the two basslines spend less time overlapping.
@@ -438,7 +513,10 @@ impl Ramp {
 }
 
 // Store the outgoing style with its length so the mixer sees both in a single update.
-const STYLE_MASK: u32 = CrossfadeStyle::FilterSweep as u32 | CrossfadeStyle::Smooth as u32 | CrossfadeStyle::BassSwap as u32;
+const STYLE_MASK: u32 = CrossfadeStyle::Rise as u32
+    | CrossfadeStyle::FilterSweep as u32
+    | CrossfadeStyle::Smooth as u32
+    | CrossfadeStyle::BassSwap as u32;
 /// In a fade-out's length: keep full volume and fade only over its last
 /// `QUICK_FADE_MS`, for a song that's already fading out by itself.
 const HOLD: u32 = 1 << 31;
@@ -497,6 +575,9 @@ struct Meter<S> {
     mix_ratio: Option<(Arc<AtomicU32>, f32)>,
     bass: Vec<f32>,
     bass_alpha: f32,
+    mid_lp: Vec<f32>,
+    mid_alpha: f32,
+    mix_eq: Arc<AtomicU32>,
     sweep_lp: Vec<f32>,
     sweep_alpha: f32,
     sample_rate_hz: f32,
@@ -524,13 +605,16 @@ impl<S: rodio::Source> Meter<S> {
         let pause = 1.0 - f32::from_bits(status.faded.load(Ordering::Relaxed));
         let seen_silenced = status.silenced.load(Ordering::Relaxed);
         let bass = vec![0.0; inner.channels().get() as usize];
+        let mid_lp = vec![0.0; inner.channels().get() as usize];
         let sweep_lp = vec![0.0; inner.channels().get() as usize];
         let sample_rate_hz = inner.sample_rate().get().max(1) as f32;
         const BASS_CUTOFF_HZ: f32 = 160.0;
+        const MID_CUTOFF_HZ: f32 = 2800.0;
         let bass_alpha = 1.0 - (-std::f32::consts::TAU * BASS_CUTOFF_HZ / sample_rate_hz).exp();
+        let mid_alpha = 1.0 - (-std::f32::consts::TAU * MID_CUTOFF_HZ / sample_rate_hz).exp();
         let mut m = Self {
             inner, status, norm: Arc::new(AtomicU32::new(1f32.to_bits())), cur_norm: 1.0, norm_alpha: 1.0,
-            fade_out, seen_out: 0, ramp: None, mix_ratio: None, bass, bass_alpha, sweep_lp, sweep_alpha: 1.0, sample_rate_hz, gate: None, aborted: false,
+            fade_out, seen_out: 0, ramp: None, mix_ratio: None, bass, bass_alpha, mid_lp, mid_alpha, mix_eq: Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS)), sweep_lp, sweep_alpha: 1.0, sample_rate_hz, gate: None, aborted: false,
             pause, pause_step: 0.0, instant_step: 0.0, seen_silenced, acc: 0.0, n: 0, smooth: 0.0, spectrum: None, tail: None, phase: 0,
         };
         m.pause_step = 1.0 / m.samples(PAUSE_FADE_MS) as f32;
@@ -550,6 +634,11 @@ impl<S: rodio::Source> Meter<S> {
         if (start_ratio - 1.0).abs() > 1e-4 {
             self.mix_ratio = Some((mix_ratio, start_ratio));
         }
+        self
+    }
+
+    fn with_mix_eq(mut self, mix_eq: Arc<AtomicU32>) -> Self {
+        self.mix_eq = mix_eq;
         self
     }
 
@@ -636,18 +725,39 @@ impl<S: rodio::Source> Iterator for Meter<S> {
         let mut s = self.raw()? * self.cur_norm;
         if let Some(ramp) = &mut self.ramp {
             let gain = ramp.gains();
-            let mut bass = 0.0;
-            let swapping_bass = matches!(
-                ramp,
-                Ramp::In { style: CrossfadeStyle::BassSwap | CrossfadeStyle::FilterSweep | CrossfadeStyle::AutoMix, .. }
-                    | Ramp::Out { style: CrossfadeStyle::BassSwap | CrossfadeStyle::FilterSweep | CrossfadeStyle::AutoMix, .. }
+            let (eq_l, eq_m, eq_h, vocal_duck) = EqTrim::unpack(self.mix_eq.load(Ordering::Relaxed));
+            let has_eq = (eq_l - 1.0).abs() > 0.005 || (eq_m - 1.0).abs() > 0.005 || (eq_h - 1.0).abs() > 0.005 || vocal_duck;
+            let (p, is_out, ramp_style) = match ramp {
+                Ramp::In { at, len, style } => ((*at as f32 / (*len).max(1) as f32).clamp(0.0, 1.0), false, *style),
+                Ramp::Out { at, len, hold, style, .. } => ((at.saturating_sub(*hold) as f32 / len.saturating_sub(*hold).max(1) as f32).clamp(0.0, 1.0), true, *style),
+            };
+            let custom_bass_band = matches!(
+                ramp_style,
+                CrossfadeStyle::BassSwap | CrossfadeStyle::FilterSweep | CrossfadeStyle::AutoMix | CrossfadeStyle::Rise | CrossfadeStyle::DropCut
             );
-            if (swapping_bass || gain.full != gain.bass) && let Some(low) = self.bass.get_mut(self.phase) {
-                *low += self.bass_alpha * (s - *low);
-                // The rest of the signal is s - low, so matching gains reproduce s.
-                bass = *low * (gain.bass - gain.full);
+            if has_eq
+                && let (Some(l_st), Some(m_st)) = (self.bass.get_mut(self.phase), self.mid_lp.get_mut(self.phase))
+            {
+                *l_st += self.bass_alpha * (s - *l_st);
+                *m_st += self.mid_alpha * (s - *m_st);
+                let low = *l_st;
+                let mid = *m_st - low;
+                let high = s - *m_st;
+                let blend = if is_out { p } else { 1.0 - p };
+                let g_low = gain.bass * (1.0 + (eq_l - 1.0) * blend);
+                let duck = if is_out && vocal_duck { 1.0 - 0.55 * (std::f32::consts::PI * p).sin() } else { 1.0 };
+                let g_mid = gain.full * (1.0 + (eq_m - 1.0) * blend) * duck;
+                let g_high = gain.full * (1.0 + (eq_h - 1.0) * blend);
+                s = low * g_low + mid * g_mid + high * g_high;
+            } else {
+                let mut bass = 0.0;
+                if (custom_bass_band || gain.full != gain.bass) && let Some(low) = self.bass.get_mut(self.phase) {
+                    *low += self.bass_alpha * (s - *low);
+                    // The rest of the signal is s - low, so matching gains reproduce s.
+                    bass = *low * (gain.bass - gain.full);
+                }
+                s = s * gain.full + bass;
             }
-            s = s * gain.full + bass;
             match ramp {
                 Ramp::In { at, len, style } => {
                     if *style == CrossfadeStyle::FilterSweep
@@ -682,7 +792,7 @@ impl<S: rodio::Source> Iterator for Meter<S> {
                     }
                 }
                 Ramp::Out { at, len, hold, style, .. } => {
-                    if *style == CrossfadeStyle::FilterSweep
+                    if matches!(*style, CrossfadeStyle::FilterSweep | CrossfadeStyle::Rise)
                         && let Some(sw) = self.sweep_lp.get_mut(self.phase)
                     {
                         if *at == 0 || (*at & 63) == 0 {
@@ -967,6 +1077,7 @@ struct Fading {
     shared: Option<Arc<Shared>>,
     norm: Arc<AtomicU32>,
     out: Arc<AtomicU32>,
+    mix_eq: Arc<AtomicU32>,
     /// Still at full volume, waiting for the next song to start (as Morphe does): when
     /// that was asked for, and how much of this song was left then.
     waiting: Option<(Instant, Option<Duration>)>,
@@ -1698,7 +1809,7 @@ fn put_in<S: rodio::Source + Send + 'static>(player: &mut Player, mixer: &Mixer,
         // Its own `norm`: a volume change sets a fading song's from its `shared`, none here,
         // which would turn the playing one's normalization off.
         let norm = Arc::new(AtomicU32::new(norm.load(Ordering::Relaxed)));
-        fading.push(Fading { player: old, shared: None, norm, out: old_out, waiting: None, outro: false, tail_bpm: None });
+        fading.push(Fading { player: old, shared: None, norm, out: old_out, mix_eq: Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS)), waiting: None, outro: false, tail_bpm: None });
     }
 }
 
@@ -2101,6 +2212,7 @@ fn run(
     player.set_volume(slider_gain(&status, volume));
     // The playing source's fade-out and normalization controls (see `Meter`).
     let mut fade_out = Arc::new(AtomicU32::new(0));
+    let mut mix_eq = Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS));
     let mut norm = Arc::new(AtomicU32::new(1f32.to_bits()));
     // Songs fading out under the current one (more than one only for a moment).
     let mut fading: Vec<Fading> = Vec::new();
@@ -2282,7 +2394,10 @@ fn run(
                     log::debug!("audio: AutoMix out={out_bpm:?} in={in_bpm:?} fade={mix_crossfade}ms ratio={start_ratio:.3}");
                 }
                 let mut fade_in = 0;
+                let out_eq_bits = staged_mix.map_or(EqTrim::DEFAULT_BITS, |m| m.out_eq.pack(m.vocal_duck));
+                let in_eq_bits = staged_mix.map_or(EqTrim::DEFAULT_BITS, |m| m.in_eq.pack(false));
                 for f in fading.iter_mut().filter(|f| f.waiting.is_some()) {
+                    f.mix_eq.store(out_eq_bits, Ordering::Relaxed);
                     fade_in = f.start(mix_crossfade, style);
                     log::debug!("audio: {style:?} crossfade into generation {generation} over {fade_in} ms, {lead:?} skipped");
                 }
@@ -2293,6 +2408,7 @@ fn run(
                     status.mix_duration_ms.store(0, Ordering::Relaxed);
                 }
                 fade_out = Arc::new(AtomicU32::new(0));
+                mix_eq = Arc::new(AtomicU32::new(in_eq_bits));
                 norm = Arc::new(AtomicU32::new(gain.to_bits()));
                 song_ms = Arc::new(AtomicU64::new(0));
                 position_start = at + lead;
@@ -2303,6 +2419,7 @@ fn run(
                 };
                 let mut meter = Meter::new(tempo_src, status.clone(), 0, fade_out.clone())
                     .with_fade_in(fade_in, style)
+                    .with_mix_eq(mix_eq.clone())
                     .with_norm(norm.clone());
                 if let Some((ratio_atom, start_ratio)) = mix_ratio {
                     meter = meter.with_mix_ratio(ratio_atom, start_ratio);
@@ -2540,7 +2657,7 @@ fn run(
                 let outro = known.zip(end).is_some_and(|(t, e)| t.outro(e.saturating_sub(pos)));
                 log::debug!("audio: handing off from generation {current}, {left:?} left (ends {known:?}, bpm {tail_bpm:?}, in its outro: {outro})");
                 let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: Some((Instant::now(), left)), outro, tail_bpm });
+                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), left)), outro, tail_bpm });
                 current = 0;
                 prepared_seek = Prepared::default();
                 status.playing.store(false, Ordering::Relaxed);
@@ -2578,7 +2695,7 @@ fn run(
                     if current != 0 && !player.is_paused() && !player.empty() {
                         fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: None, outro: false, tail_bpm: None });
+                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: None, outro: false, tail_bpm: None });
                     } else {
                         clear(&mut player, &output);
                     }
@@ -3526,6 +3643,7 @@ mod tests {
             shared: None,
             norm: Arc::new(AtomicU32::new(1f32.to_bits())),
             out: Arc::new(AtomicU32::new(0)),
+            mix_eq: Arc::new(AtomicU32::new(EqTrim::DEFAULT_BITS)),
             waiting: Some((Instant::now(), Some(Duration::from_secs(left)))),
             outro,
             tail_bpm: None,
@@ -3923,7 +4041,7 @@ mod tests {
         let len = Some(Duration::from_secs(200));
         let tail = Some(Tail { silence: Duration::from_secs(4), fade: Duration::ZERO });
         assert_eq!(effective_mix_end(len, tail, None), Some(Duration::from_secs(196)));
-        let custom = NextMixSpec { mix_out_ms: Some(120_000), mix_in_ms: 10_000, duration_ms: 6_000, style: Some(CrossfadeStyle::FilterSweep) };
+        let custom = NextMixSpec { mix_out_ms: Some(120_000), mix_in_ms: 10_000, duration_ms: 6_000, style: Some(CrossfadeStyle::FilterSweep), ..Default::default() };
         assert_eq!(effective_mix_end(len, tail, Some(custom)), Some(Duration::from_secs(120)));
         let past_end = NextMixSpec { mix_out_ms: Some(250_000), ..custom };
         assert_eq!(effective_mix_end(len, tail, Some(past_end)), len);
@@ -3935,5 +4053,36 @@ mod tests {
         status.mix_duration_ms.store(5000, Ordering::Relaxed);
         let p = status.mix_progress().expect("active mix progress");
         assert!((0.0..=1.0).contains(&p));
+    }
+
+    #[test]
+    fn three_band_eq_and_drop_rise_curves_behave_cleanly() {
+        use std::num::NonZero;
+        assert_eq!(CrossfadeStyle::from_key("rise"), CrossfadeStyle::Rise);
+        assert_eq!(CrossfadeStyle::from_key("drop-cut"), CrossfadeStyle::DropCut);
+        assert_eq!(CrossfadeStyle::from_bits(1000 | CrossfadeStyle::Rise as u32), CrossfadeStyle::Rise);
+        assert_eq!(CrossfadeStyle::from_bits(1000 | CrossfadeStyle::DropCut as u32), CrossfadeStyle::DropCut);
+
+        // DropCut holds near 0 before 0.70, then snaps cleanly toward 1.0.
+        assert!(CrossfadeStyle::DropCut.gains(0.5).full < 0.01);
+        assert!(CrossfadeStyle::DropCut.gains(0.9).full > 0.95);
+        assert!(CrossfadeStyle::Rise.gains(0.5).bass < CrossfadeStyle::Rise.gains(0.5).full);
+
+        // 1 kHz mid-band tone on Outgoing + VocalDuck is smoothly attenuated near center overlap.
+        let sr = 8000u32;
+        let frames: Vec<f32> = (0..8000).map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / sr as f32).sin()).collect();
+        let make = |duck: bool| {
+            let src = rodio::buffer::SamplesBuffer::new(NonZero::new(1).unwrap(), NonZero::new(sr).unwrap(), frames.clone());
+            let eq = Arc::new(AtomicU32::new(EqTrim::default().pack(duck)));
+            Meter::new(src, Arc::new(AudioStatus::default()), 0, Arc::new(AtomicU32::new(1000 | CrossfadeStyle::Smooth as u32)))
+                .with_mix_eq(eq)
+                .skip(3200)
+                .take(1600)
+                .map(|x| x.abs())
+                .sum::<f32>()
+        };
+        let plain_mid = make(false);
+        let ducked_mid = make(true);
+        assert!(ducked_mid < plain_mid * 0.65, "expected VocalDuck mid cut: ducked={ducked_mid}, plain={plain_mid}");
     }
 }
