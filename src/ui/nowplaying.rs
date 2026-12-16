@@ -85,7 +85,8 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             }
-            let [pad_x, pad_y] = look.now_playing.fullscreen_padding.filter(|_| app.fullscreen).unwrap_or([32.0, 20.0]);
+            let default_pad = if rect.width() < 520.0 { [18.0, 14.0] } else { [32.0, 20.0] };
+            let [pad_x, pad_y] = look.now_playing.fullscreen_padding.filter(|_| app.fullscreen).unwrap_or(default_pad);
             let area = rect.shrink2(vec2(pad_x, pad_y));
             let behind = behind_panel(app, ui.ctx(), area, now);
             backdrop(app, ui, sheet, shown, now, behind);
@@ -116,7 +117,7 @@ fn behind_panel(app: &App, ctx: &egui::Context, area: Rect, now: f64) -> Option<
     let track = app.current()?;
     // A video takes the middle instead of the cover.
     let vis = if app.shown_video().is_some() { 1.0 } else { 1.0 - panel_motion(app, ctx, &track.id, app.no_lyrics(), now).art_vis };
-    let (_, content) = np_rects(area, app.fullscreen);
+    let (_, content) = np_rects(area, app.fullscreen, split_np_header(area.width(), has_video_switch(app, track), super::titlebar::notch_shown(ctx)));
     Some(BehindPanel { beside: content_wide(ctx, content), vis })
 }
 
@@ -319,13 +320,30 @@ fn paint_fullbleed(ui: &Ui, area: Rect, thumbs: &[crate::model::Thumb], tint: Co
     ui.painter().add(mesh);
 }
 
+fn has_video_switch(app: &App, track: &crate::model::Track) -> bool {
+    let look = app.look();
+    let songs_only = app.play_songs && !app.show_video && track.stands_for.is_none();
+    let song_video_found = look.now_playing.show_video_switch
+        && !app.jam.active()
+        && !track.has_video()
+        && !songs_only
+        && app.video_choice().is_none()
+        && app.playing_as().is_none()
+        && app.song_video().is_some();
+    look.now_playing.show_video_switch
+        && super::playback::shows_video_switch(songs_only, app.video_choice(), track.has_video(), app.playing_as().is_some(), song_video_found, app.jam.active())
+}
+
 fn body(app: &mut App, ui: &mut Ui, now: f64) {
     let Some(track) = app.current().cloned() else { return };
     let look = app.look();
     let area = ui.max_rect();
     let video = app.shown_video().cloned();
     let video_mode = video.is_some();
-    let (header, content) = np_rects(area, app.fullscreen);
+    let notch = super::titlebar::notch_shown(ui.ctx());
+    let switch = has_video_switch(app, &track);
+    let split_header = split_np_header(area.width(), switch, notch);
+    let (header, content) = np_rects(area, app.fullscreen, split_header);
     // Decided every frame, a video's too, so what it was is never one from before a resize.
     let wide = content_wide(ui.ctx(), content);
     let video_lyrics = video_mode && look.now_playing.video_lyrics && !app.no_lyrics() && wide;
@@ -349,23 +367,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         fullscreen_progress(app, ui, ui.ctx().content_rect(), look.now_playing.fullscreen_progress_px);
     }
     np_content(app, ui, content, &track, video.as_ref(), video_lyrics, no_lyrics, now);
-    // A song gets the switch too once its music video is found (or is playing). Songs, not
-    // music videos, with videos off: no switch on a song, and no music video looked up for
-    // it, unless this play already chose a side. A music video keeps its own: it's the only
-    // way from its song back to the video, and the switch's choice for this play keeps it
-    // there after Song.
-    // A song standing in for a liked video is that video's too, as a music video is.
-    let songs_only = app.play_songs && !app.show_video && track.stands_for.is_none();
-    // Looked up only where the switch could show because of it, as before.
-    let song_video_found = look.now_playing.show_video_switch
-        && !app.jam.active()
-        && !track.has_video()
-        && !songs_only
-        && app.video_choice().is_none()
-        && app.playing_as().is_none()
-        && app.song_video().is_some();
-    let switch = look.now_playing.show_video_switch
-        && super::playback::shows_video_switch(songs_only, app.video_choice(), track.has_video(), app.playing_as().is_some(), song_video_found, app.jam.active());
+    // A song gets the switch too once its music video is found (or is playing).
     if switch {
         song_video_switch(app, ui, header);
     }
@@ -376,7 +378,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     // With the app's own title bar these go in the notches. While now playing closes the
     // notch is the page's again (the account button): they don't come back to the header
     // meanwhile.
-    if super::titlebar::notch_shown(ui.ctx()) {
+    if notch {
         if app.np_open {
             notch_header(app, ui, &heard, lyrics_menu, no_lyrics, video_mode);
         }
@@ -395,16 +397,19 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
             app.set_fullscreen(ui.ctx(), false);
         }
     }
+    let id = egui::Id::unique("np-header-extras-state");
+    let (full_w, focused) = ui.ctx().data(|d| d.get_temp::<(f32, bool)>(id)).unwrap_or((220.0, false));
     hui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0));
         let menu_right = ui.cursor().right();
         options_menu(app, ui, &heard, lyrics_menu, false);
-        let avail = (ui.available_width() - 12.0).max(0.0);
+        if split_header {
+            return;
+        }
+        let max_by_switch = if switch { (ui.cursor().right() - (header.center().x + 92.0)).max(0.0) } else { f32::INFINITY };
+        let avail = (ui.available_width() - 12.0).max(0.0).min(max_by_switch);
         // Just the ⋯ menu until the pointer comes near it on desktop (always visible on Android touch);
         // then Lyrics, Up next and full screen slide out to its left, staying while focused.
-        let id = egui::Id::unique("np-header-extras-state");
-        let (full_w, focused) = ui.ctx().data(|d| d.get_temp::<(f32, bool)>(id)).unwrap_or((220.0, false));
-        // Around the ⋯ button and where they'll show, a little below the header too.
         let near = Rect::from_min_max(pos2(ui.cursor().right() - full_w - 48.0, header.top()), pos2(menu_right + 24.0, header.bottom() + 24.0));
         let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| near.contains(p));
         let want = header_extras_wanted(hovered, focused, cfg!(target_os = "android"));
@@ -414,9 +419,24 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
             return;
         }
         ui.add_space(8.0);
-        let (w, focused) = header_extras(app, ui, full_w, Some(avail), t, t, false, no_lyrics, video_mode);
-        ui.ctx().data_mut(|d| d.insert_temp(id, (w, focused)));
+        let (w, f) = header_extras(app, ui, full_w, Some(avail), t, t, false, no_lyrics, video_mode);
+        ui.ctx().data_mut(|d| d.insert_temp(id, (w, f)));
     });
+    if split_header {
+        let t = theme::anim_bool(ui.ctx(), "np-header-extras", true, 0.2);
+        if t <= 0.0 {
+            ui.ctx().data_mut(|d| d.insert_temp(id, (full_w, false)));
+            return;
+        }
+        let erow = Rect::from_min_size(pos2(area.left(), header.bottom() + 4.0), vec2(area.width(), 34.0));
+        let mut eui = ui.new_child(egui::UiBuilder::new().scope_id(egui::Id::unique("np-header-extras-row")).max_rect(erow).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let pad = ((erow.width() - full_w.min(erow.width())) * 0.5).max(0.0);
+        if pad > 0.0 {
+            eui.add_space(pad);
+        }
+        let (w, f) = header_extras(app, &mut eui, full_w, Some(erow.width()), t, t, false, no_lyrics, video_mode);
+        ui.ctx().data_mut(|d| d.insert_temp(id, (w, f)));
+    }
 }
 
 fn header_extras_wanted(hovered: bool, focused: bool, touch: bool) -> bool {
@@ -914,10 +934,15 @@ fn fullscreen_progress(app: &mut App, ui: &mut Ui, screen: Rect, px: f32) {
 }
 
 /// Header and content rects inside `area`, shared by `behind_panel` and `body`.
-fn np_rects(area: Rect, fullscreen: bool) -> (Rect, Rect) {
+fn split_np_header(width: f32, has_switch: bool, notch: bool) -> bool {
+    !notch && has_switch && width < 620.0
+}
+
+fn np_rects(area: Rect, fullscreen: bool, split_header: bool) -> (Rect, Rect) {
     let lift = if fullscreen { 0.0 } else { 20.0 - f32::from(super::titlebar::top_margin(20, 44.0)) };
     let header = Rect::from_min_size(area.min - vec2(0.0, lift), vec2(area.width(), 44.0));
-    let content = Rect::from_min_max(pos2(area.left(), header.bottom() + 12.0), area.max);
+    let content_top = header.bottom() + if split_header { 48.0 } else { 12.0 };
+    let content = Rect::from_min_max(pos2(area.left(), content_top), area.max);
     (header, content)
 }
 
@@ -3000,5 +3025,20 @@ mod tests {
         assert!(header_extras_wanted(false, false, true));
         assert!(narrow_submenu(393.0));
         assert!(!narrow_submenu(720.0));
+    }
+
+    #[test]
+    fn narrow_portrait_splits_header_to_avoid_song_video_overlap() {
+        assert!(super::split_np_header(360.0, true, false));
+        assert!(!super::split_np_header(360.0, false, false));
+        assert!(!super::split_np_header(760.0, true, false));
+        assert!(!super::split_np_header(360.0, true, true));
+
+        let area = egui::Rect::from_min_size(egui::pos2(18.0, 20.0), egui::vec2(354.0, 760.0));
+        let (h_single, c_single) = super::np_rects(area, false, false);
+        let (h_split, c_split) = super::np_rects(area, false, true);
+        assert_eq!(h_single, h_split);
+        assert!(c_split.top() >= h_split.bottom() + 40.0);
+        assert!(c_split.top() > c_single.top());
     }
 }

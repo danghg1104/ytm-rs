@@ -202,6 +202,11 @@ impl AudioStatus {
         Duration::from_millis(self.position_ms.load(Ordering::Relaxed))
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn is_actively_playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed) && !self.hushed.load(Ordering::Relaxed)
+    }
+
     /// Position extrapolated to now while playing, so progress moves smoothly between
     /// the engine's 100 ms updates.
     pub fn position_smooth(&self) -> Duration {

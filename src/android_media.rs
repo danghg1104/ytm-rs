@@ -64,6 +64,7 @@ static DIRECT_AUDIO: OnceLock<Mutex<crate::audio::AudioHandle>> = OnceLock::new(
 static POINTER_UP: AtomicBool = AtomicBool::new(false);
 static BACK_PRESSED: AtomicBool = AtomicBool::new(false);
 static BACK_CAN_CONSUME: AtomicBool = AtomicBool::new(false);
+static DIRECT_OPEN: AtomicBool = AtomicBool::new(false);
 static IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 static NET_METERED: AtomicBool = AtomicBool::new(false);
 static POWER_SAVE: AtomicBool = AtomicBool::new(false);
@@ -789,6 +790,39 @@ fn call_set_soft_input(show: bool, clear_buffer: bool) {
     }
 }
 
+fn direct_target_playing(ev: &MediaControlEvent, direct_open: bool, actively_playing: bool) -> Option<bool> {
+    if !direct_open {
+        return None;
+    }
+    match ev {
+        MediaControlEvent::Pause | MediaControlEvent::Stop => Some(false),
+        MediaControlEvent::Play => Some(true),
+        MediaControlEvent::Toggle => Some(!actively_playing),
+        _ => None,
+    }
+}
+
+fn push_direct_playback_state(playing: bool, pos_ms: i64) {
+    let Some(jni) = JNI_STATE.get() else {
+        return;
+    };
+    let Ok(mut env) = jni.vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(cls_obj) = env.new_local_ref(jni.service_class.as_obj()) else {
+        return;
+    };
+    let cls = JClass::from(cls_obj);
+    if let Err(e) = env.call_static_method(
+        &cls,
+        "updateDirectPlaybackState",
+        "(ZJ)V",
+        &[JValue::Bool(u8::from(playing)), JValue::Long(pos_ms)],
+    ) {
+        log::warn!("android_media: updateDirectPlaybackState failed: {e}");
+    }
+}
+
 pub fn on_media_event(code: jint, arg: jlong) {
     if code == 8 {
         if let Some(guard) = DIRECT_AUDIO.get().and_then(|m| m.lock().ok()) {
@@ -806,6 +840,21 @@ pub fn on_media_event(code: jint, arg: jlong) {
         7 => MediaControlEvent::SetPosition(MediaPosition(Duration::from_millis(arg.max(0) as u64))),
         _ => return,
     };
+    let direct_audio = DIRECT_AUDIO.get().and_then(|m| m.lock().ok()).map(|g| g.clone());
+    if let Some(audio) = direct_audio
+        && let Some(target_playing) = direct_target_playing(&ev, DIRECT_OPEN.load(Ordering::Relaxed), audio.status.is_actively_playing())
+    {
+        let cmd = if target_playing {
+            crate::audio::AudioCmd::Resume
+        } else {
+            crate::audio::AudioCmd::Pause
+        };
+        audio.send(cmd);
+        let pos_ms = audio.status.position().as_millis() as i64;
+        push_direct_playback_state(target_playing, pos_ms);
+        wake_ui();
+        return;
+    }
     if let Some(sink) = EVENT_SINK.get()
         && let Ok(guard) = sink.lock()
     {
@@ -829,7 +878,9 @@ impl Direct {
         Self
     }
 
-    pub fn set_open(&self, _open: bool) {}
+    pub fn set_open(&self, open: bool) {
+        DIRECT_OPEN.store(open, Ordering::Relaxed);
+    }
 }
 
 pub struct Media {
@@ -876,7 +927,9 @@ impl Media {
         self.enabled = on;
     }
 
-    pub fn set_direct(&self, _open: bool) {}
+    pub fn set_direct(&self, open: bool) {
+        DIRECT_OPEN.store(open, Ordering::Relaxed);
+    }
 
     pub fn set_track(&mut self, title: &str, artist: &str, album: Option<&str>, cover: Option<&str>, secs: Option<u32>) {
         self.title = title.to_owned();
@@ -1002,7 +1055,18 @@ pub fn volume_from_os(v: f64) -> Option<f32> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{encode_export_batch, is_metered, is_power_save, mime_for_audio, on_environment_state, pcm16le_to_f32, soft_input_action};
+    use super::{MediaControlEvent, direct_target_playing, encode_export_batch, is_metered, is_power_save, mime_for_audio, on_environment_state, pcm16le_to_f32, soft_input_action};
+
+    #[test]
+    fn direct_media_resolves_pause_play_toggle_only_when_open() {
+        assert_eq!(direct_target_playing(&MediaControlEvent::Pause, false, true), None);
+        assert_eq!(direct_target_playing(&MediaControlEvent::Pause, true, true), Some(false));
+        assert_eq!(direct_target_playing(&MediaControlEvent::Stop, true, true), Some(false));
+        assert_eq!(direct_target_playing(&MediaControlEvent::Play, true, false), Some(true));
+        assert_eq!(direct_target_playing(&MediaControlEvent::Toggle, true, true), Some(false));
+        assert_eq!(direct_target_playing(&MediaControlEvent::Toggle, true, false), Some(true));
+        assert_eq!(direct_target_playing(&MediaControlEvent::Next, true, true), None);
+    }
 
     #[test]
     fn soft_input_action_resets_only_on_open_focus_switch_or_clear() {

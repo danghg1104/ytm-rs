@@ -55,6 +55,8 @@ public class MediaPlaybackService extends Service {
 
     private static native void nativeOnMediaEvent(int code, long arg);
 
+    private static volatile MediaPlaybackService activeInstance;
+
     private MediaSession mediaSession;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
@@ -113,9 +115,17 @@ public class MediaPlaybackService extends Service {
         }
     }
 
+    public static void updateDirectPlaybackState(boolean playing, long posMs) {
+        MediaPlaybackService svc = activeInstance;
+        if (svc != null) {
+            svc.mainHandler.post(() -> svc.applyPlaybackState(playing, posMs));
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         createNotificationChannel();
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -245,11 +255,22 @@ public class MediaPlaybackService extends Service {
                     }
                 }
             }
-            currentPlaying = intent.getBooleanExtra("playing", currentPlaying);
-            currentPosMs = intent.getLongExtra("posMs", currentPosMs);
+            boolean nextPlaying = intent.getBooleanExtra("playing", currentPlaying);
+            long nextPosMs = intent.getLongExtra("posMs", currentPosMs);
             currentDurationMs = intent.getLongExtra("durationMs", currentDurationMs);
+            applyPlaybackState(nextPlaying, nextPosMs);
+            return START_STICKY;
         }
 
+        applyPlaybackState(currentPlaying, currentPosMs);
+        return START_STICKY;
+    }
+
+    private void applyPlaybackState(boolean playing, long posMs) {
+        currentPlaying = playing;
+        if (posMs >= 0) {
+            currentPosMs = posMs;
+        }
         if (currentPlaying) {
             acquireWakeLock();
             if (audioManager != null && focusRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -278,8 +299,6 @@ public class MediaPlaybackService extends Service {
                 nm.notify(NOTIFICATION_ID, notification);
             }
         }
-
-        return START_STICKY;
     }
 
     private void acquireWakeLock() {
@@ -450,6 +469,9 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         safeDispatch(EVENT_DUCK, 0);
         releaseWakeLock();
         if (noisyRegistered) {
