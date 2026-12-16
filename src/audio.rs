@@ -1136,8 +1136,8 @@ const TAIL_WINDOW: Duration = Duration::from_millis(50);
 const SILENT_DB: f32 = -60.0;
 /// The longest silence skipped at the start of a song crossfaded into.
 const MAX_LEAD: Duration = Duration::from_secs(8);
-/// Smart AutoMix intro cue lookahead limit in memory.
-const MAX_SMART_LEAD: Duration = Duration::from_secs(14);
+/// Smart AutoMix intro cue lookahead limit in memory (captures 15–30s drops).
+const MAX_SMART_LEAD: Duration = Duration::from_secs(30);
 /// Kept clear of the end of a song's start in memory, when skipping its silence: room
 /// for what the decoder and `Tempo` read ahead.
 const LEAD_MARGIN: Duration = Duration::from_secs(2);
@@ -2454,7 +2454,7 @@ fn run(
                 if !s.feed && at.is_zero() {
                     let (ev_bg, s_bg) = (events.clone(), s.clone());
                     std::thread::spawn(move || {
-                        let avail = s_bg.head_in_memory().saturating_sub(LEAD_MARGIN).min(Duration::from_secs(12));
+                        let avail = s_bg.head_in_memory().saturating_sub(LEAD_MARGIN).min(Duration::from_secs(32));
                         if avail >= Duration::from_secs(4)
                             && let Some(analysis) = automix::analyze_head_full(&s_bg, avail)
                         {

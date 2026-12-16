@@ -73,6 +73,31 @@ impl CamelotKey {
     }
 }
 
+/// Periodic kick/beat grid detected from low-band onset energy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BeatGrid {
+    pub bpm: f32,
+    /// Absolute timestamp (ms from track start) of the first aligned beat in the analyzed window.
+    pub first_beat_ms: u32,
+    /// Duration of one beat in milliseconds (`60_000.0 / bpm`).
+    pub beat_ms: f32,
+    /// Detection confidence (`0..=100`); below ~18 indicates non-rhythmic/ambient material.
+    pub confidence: u8,
+}
+
+impl BeatGrid {
+    /// Snap `target_ms` to the nearest beat timestamp on this grid.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn nearest_beat_ms(self, target_ms: u32) -> u32 {
+        if !self.beat_ms.is_finite() || self.beat_ms <= 50.0 {
+            return target_ms;
+        }
+        let delta = f64::from(target_ms) - f64::from(self.first_beat_ms);
+        let n = (delta / f64::from(self.beat_ms)).round();
+        (f64::from(self.first_beat_ms) + n * f64::from(self.beat_ms)).max(0.0).round() as u32
+    }
+}
+
 /// Cached musical analysis for a track: BPM, Camelot key, energy, cue points, vocal map & waveform.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TrackAnalysis {
@@ -85,6 +110,10 @@ pub struct TrackAnalysis {
     pub tail_vocal: u8,
     pub head_peaks: Vec<u8>,
     pub tail_peaks: Vec<u8>,
+    #[serde(default)]
+    pub head_beat: Option<BeatGrid>,
+    #[serde(default)]
+    pub tail_beat: Option<BeatGrid>,
 }
 
 impl TrackAnalysis {
@@ -106,6 +135,9 @@ impl TrackAnalysis {
             if other.head_vocal > 0 {
                 self.head_vocal = other.head_vocal;
             }
+            if other.head_beat.is_some() {
+                self.head_beat = other.head_beat;
+            }
         } else {
             if other.suggested_out_ms.is_some() {
                 self.suggested_out_ms = other.suggested_out_ms;
@@ -115,6 +147,9 @@ impl TrackAnalysis {
             }
             if other.tail_vocal > 0 {
                 self.tail_vocal = other.tail_vocal;
+            }
+            if other.tail_beat.is_some() {
+                self.tail_beat = other.tail_beat;
             }
         }
         self.energy = if self.energy <= 0.0 {
@@ -461,6 +496,105 @@ pub fn estimate_bpm_from_envelope(levels: &[f32], frame_hz: f32) -> Option<f32> 
     Some(normalize_bpm(frame_hz * 60.0 / best_lag as f32))
 }
 
+/// Extract a 50 Hz (20 ms) low-band (`<= 150 Hz`) RMS envelope isolating kick & bass transients.
+fn kick_envelope(mono: &[f32], sample_rate: u32) -> Vec<f32> {
+    if mono.is_empty() || sample_rate < 400 {
+        return Vec::new();
+    }
+    let dt = 1.0 / sample_rate as f32;
+    let rc = 1.0 / (std::f32::consts::TAU * 150.0);
+    let alpha = dt / (rc + dt);
+    let hop = (sample_rate as usize / 50).max(1);
+    let mut env = Vec::with_capacity(mono.len() / hop + 1);
+    let mut lp = 0.0f32;
+    let mut sq = 0.0f32;
+    let mut n = 0usize;
+    for &s in mono {
+        lp += alpha * (s - lp);
+        sq += lp * lp;
+        n += 1;
+        if n >= hop {
+            env.push((sq / n as f32).sqrt());
+            sq = 0.0;
+            n = 0;
+        }
+    }
+    env
+}
+
+/// Estimate a periodic beatgrid (`bpm`, `first_beat_ms`, `beat_ms`, `confidence`) from a decoded mono
+/// slice via 150 Hz kick-band onset flux + comb phase scoring, falling back to `fallback_levels`.
+pub fn estimate_beatgrid(
+    mono: &[f32],
+    sample_rate: u32,
+    fallback_levels: &[f32],
+    fallback_hz: f32,
+    window_offset_ms: u32,
+) -> Option<BeatGrid> {
+    let kick_env = kick_envelope(mono, sample_rate);
+    let (levels, hz) = if kick_env.len() >= 60 {
+        let kick_bpm = estimate_bpm_from_envelope(&kick_env, 50.0);
+        if kick_bpm.is_some() {
+            (kick_env.as_slice(), 50.0)
+        } else {
+            (fallback_levels, fallback_hz)
+        }
+    } else {
+        (fallback_levels, fallback_hz)
+    };
+    if levels.len() < 40 || hz <= 0.0 {
+        return None;
+    }
+    let bpm = estimate_bpm_from_envelope(levels, hz)?;
+    let beat_ms = 60_000.0 / bpm;
+    let period = (hz * 60.0 / bpm).max(2.0);
+    let flux: Vec<f32> = levels.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect();
+    if flux.len() < period.ceil() as usize * 2 {
+        return None;
+    }
+
+    let steps = (period.round() as usize).max(2);
+    let mut best_phase = 0usize;
+    let mut best_score = 0.0f32;
+    let mut sum_score = 0.0f32;
+    for phase in 0..steps {
+        let mut score = 0.0f32;
+        let mut k = 0usize;
+        loop {
+            let center = (phase as f32 + k as f32 * period).round() as usize;
+            if center >= flux.len() {
+                break;
+            }
+            // Allow ±1 frame tolerance around each grid tick to absorb slight live-drummer micro-timing.
+            let lo = center.saturating_sub(1);
+            let hi = (center + 1).min(flux.len() - 1);
+            let peak = flux[lo..=hi].iter().copied().fold(0.0f32, f32::max);
+            score += peak;
+            k += 1;
+        }
+        if k > 0 {
+            score /= k as f32;
+        }
+        sum_score += score;
+        if score > best_score {
+            best_score = score;
+            best_phase = phase;
+        }
+    }
+
+    let mean_score = sum_score / steps as f32;
+    if best_score <= 1e-4 || mean_score <= 1e-6 {
+        return None;
+    }
+    let contrast = ((best_score / mean_score) - 1.0).max(0.0);
+    let confidence = (contrast * 110.0).round().clamp(0.0, 100.0) as u8;
+    if confidence < 18 {
+        return None;
+    }
+    let first_beat_ms = window_offset_ms.saturating_add(((best_phase as f32 / hz) * 1000.0).round() as u32);
+    Some(BeatGrid { bpm, first_beat_ms, beat_ms, confidence })
+}
+
 /// Inspect a `Tail` ring of RMS levels recorded over `window_secs` seconds.
 pub fn analyze_tail_levels(levels: &[f32], window_secs: f32) -> TrackMix {
     if levels.is_empty() || window_secs <= 0.0 {
@@ -603,8 +737,9 @@ pub fn analyze_head_full(shared: &Arc<Shared>, max_scan: Duration) -> Option<Tra
     };
     let mix = analyze_tail_levels(eval, eval.len() as f32 / 50.0);
     let (key, head_vocal, _) = analyze_mono_spectrum(&mono, sr);
+    let head_beat = estimate_beatgrid(&mono, sr, &frame_levels, 50.0, 0);
     Some(TrackAnalysis {
-        bpm: mix.bpm,
+        bpm: head_beat.map(|g| g.bpm).or(mix.bpm),
         key,
         energy: mix.energy,
         cue_in_ms: cue.as_millis() as u32,
@@ -613,6 +748,8 @@ pub fn analyze_head_full(shared: &Arc<Shared>, max_scan: Duration) -> Option<Tra
         tail_vocal: 0,
         head_peaks: downsample_peaks(&frame_levels, WAVEFORM_BINS),
         tail_peaks: Vec::new(),
+        head_beat,
+        tail_beat: None,
     })
 }
 
@@ -630,8 +767,9 @@ pub fn analyze_tail_full(
     let (key, tail_vocal, vocal_ratios) = analyze_mono_spectrum(mono, sample_rate);
     let chunk_secs = ANALYSIS_FFT_N as f32 / sample_rate.max(1) as f32;
     let suggested_out_ms = find_low_vocal_tail_ms(&vocal_ratios, chunk_secs, rms, tail_hz, scanned_from);
+    let tail_beat = estimate_beatgrid(mono, sample_rate, rms, tail_hz, scanned_from.as_millis() as u32);
     TrackAnalysis {
-        bpm: mix.bpm,
+        bpm: tail_beat.map(|g| g.bpm).or(mix.bpm),
         key,
         energy: mix.energy,
         cue_in_ms: 0,
@@ -640,6 +778,8 @@ pub fn analyze_tail_full(
         tail_vocal,
         head_peaks: Vec::new(),
         tail_peaks: downsample_peaks(rms, WAVEFORM_BINS),
+        head_beat: None,
+        tail_beat,
     }
 }
 
@@ -1209,5 +1349,50 @@ mod tests {
         assert!((grid[0].0 - 0.125).abs() < 1e-4 && !grid[0].1);
         assert!((grid[3].0 - 0.5).abs() < 1e-4 && grid[3].1);
         assert!(beat_grid_positions(None, 16.0).is_empty());
+    }
+
+    #[test]
+    fn kick_beatgrid_locks_onto_120_bpm_kick_phase_and_rejects_flat_ambient() {
+        let sr = 8000u32;
+        let len_s = 12usize;
+        let offset_ms = 160usize;
+        let beat_ms = 500usize; // 120 BPM
+        let mut mono = vec![0.0f32; sr as usize * len_s];
+        for (i, sample) in mono.iter_mut().enumerate() {
+            let t = i as f32 / sr as f32;
+            // Mid/high pad overlay (1 kHz) that would mask broad RMS if not filtered out.
+            let pad = 0.08 * (std::f32::consts::TAU * 1000.0 * t).sin();
+            let ms = (i * 1000) / sr as usize;
+            let kick = if ms >= offset_ms && (ms - offset_ms) % beat_ms < 70 {
+                let dt = ((ms - offset_ms) % beat_ms) as f32 / 1000.0;
+                0.75 * (-dt * 38.0).exp() * (std::f32::consts::TAU * 75.0 * dt).sin()
+            } else {
+                0.0
+            };
+            *sample = pad + kick;
+        }
+
+        let grid = estimate_beatgrid(&mono, sr, &[], 50.0, 0).expect("kick grid detected");
+        assert!((grid.bpm - 120.0).abs() <= 4.0, "expected ~120 BPM, got {}", grid.bpm);
+        assert!(grid.confidence >= 18);
+        let phase_err = ((grid.first_beat_ms as i32 - offset_ms as i32).rem_euclid(beat_ms as i32))
+            .min(beat_ms as i32 - ((grid.first_beat_ms as i32 - offset_ms as i32).rem_euclid(beat_ms as i32)));
+        assert!(phase_err <= 45, "expected beat phase near 160ms, got {}ms", grid.first_beat_ms);
+        assert_eq!(grid.nearest_beat_ms(grid.first_beat_ms + 1010), grid.first_beat_ms + (2.0 * grid.beat_ms).round() as u32);
+
+        // Steady ambient pad without kick pulses -> None (no hallucinated beatgrid).
+        let ambient: Vec<f32> = (0..sr as usize * 8)
+            .map(|i| 0.15 * (std::f32::consts::TAU * 220.0 * i as f32 / sr as f32).sin())
+            .collect();
+        assert_eq!(estimate_beatgrid(&ambient, sr, &[], 50.0, 0), None);
+    }
+
+    #[test]
+    fn smart_cue_in_detects_deep_drop_at_16s_within_30s_window() {
+        let mut env = Vec::with_capacity(1500);
+        env.extend(std::iter::repeat_n(0.06, 800)); // 16.0s soft intro
+        env.extend(std::iter::repeat_n(0.55, 700)); // 14.0s main drop
+        let cue = smart_cue_in_from_envelope(&env, 50.0, 30.0).as_secs_f32();
+        assert!((15.6..=16.1).contains(&cue), "expected cue near 16s drop, got {cue}");
     }
 }
