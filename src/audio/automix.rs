@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use realfft::RealFftPlanner;
 use rodio::Source;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +12,273 @@ use crate::model::Track;
 use crate::stream::{self, Shared};
 
 use super::{CrossfadeStyle, NextMixSpec};
+
+/// Harmonic DJ key on the Camelot Wheel (`1A..=12A` Minor, `1B..=12B` Major).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CamelotKey {
+    /// Position around the circle of fifths (`1..=12`).
+    pub number: u8,
+    /// `true` = Inner circle Minor (`A`), `false` = Outer circle Major (`B`).
+    pub minor: bool,
+}
+
+impl CamelotKey {
+    /// Build from pitch class (`0 = C .. 11 = B`) and mode (`minor`).
+    pub fn from_pitch_class(pc: usize, minor: bool) -> Self {
+        const MINOR: [u8; 12] = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
+        const MAJOR: [u8; 12] = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
+        let idx = pc % 12;
+        Self { number: if minor { MINOR[idx] } else { MAJOR[idx] }, minor }
+    }
+
+    /// Standard DJ notation (`"8A"`, `"8B"`, `"12A"`, ...).
+    #[allow(dead_code)]
+    pub fn code(self) -> String {
+        format!("{}{}", self.number.clamp(1, 12), if self.minor { 'A' } else { 'B' })
+    }
+
+    /// Musical key name (`"Am"`, `"C"`, `"F#m"`, ...).
+    #[allow(dead_code)]
+    pub fn name(self) -> &'static str {
+        const MINOR_NAMES: [&str; 12] = ["G#m", "D#m", "Bbm", "Fm", "Cm", "Gm", "Dm", "Am", "Em", "Bm", "F#m", "C#m"];
+        const MAJOR_NAMES: [&str; 12] = ["B", "F#", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E"];
+        let idx = (self.number.clamp(1, 12) - 1) as usize;
+        if self.minor { MINOR_NAMES[idx] } else { MAJOR_NAMES[idx] }
+    }
+
+    /// Circular distance on the 12-hour Camelot dial (`0..=6`).
+    #[allow(dead_code)]
+    pub fn dial_distance(self, other: Self) -> u8 {
+        let a = i16::from(self.number.clamp(1, 12));
+        let b = i16::from(other.number.clamp(1, 12));
+        let d = (a - b).abs();
+        d.min(12 - d) as u8
+    }
+
+    /// Harmonic compatibility score (`0..=100`):
+    /// Exact (`100`), `±1` adjacent fifth (`90`), relative `A<->B` (`88`), `±2` boost (`65`), clash (`25`).
+    #[allow(dead_code)]
+    pub fn compatibility(self, other: Self) -> u8 {
+        if self == other {
+            return 100;
+        }
+        let d = self.dial_distance(other);
+        if self.minor == other.minor && d == 1 {
+            90
+        } else if d == 0 && self.minor != other.minor {
+            88
+        } else if self.minor == other.minor && d == 2 {
+            65
+        } else {
+            25
+        }
+    }
+}
+
+/// Cached musical analysis for a track: BPM, Camelot key, energy, cue points, vocal map & waveform.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackAnalysis {
+    pub bpm: Option<f32>,
+    pub key: Option<CamelotKey>,
+    pub energy: f32,
+    pub cue_in_ms: u32,
+    pub suggested_out_ms: Option<u32>,
+    pub head_vocal: u8,
+    pub tail_vocal: u8,
+    pub head_peaks: Vec<u8>,
+    pub tail_peaks: Vec<u8>,
+}
+
+impl TrackAnalysis {
+    /// Merge newly measured head or tail features into an existing cache record.
+    pub fn merge_from(&mut self, other: TrackAnalysis, is_head: bool) {
+        if other.bpm.is_some() {
+            self.bpm = other.bpm;
+        }
+        if other.key.is_some() {
+            self.key = other.key;
+        }
+        if is_head {
+            if other.cue_in_ms > 0 {
+                self.cue_in_ms = other.cue_in_ms;
+            }
+            if !other.head_peaks.is_empty() {
+                self.head_peaks = other.head_peaks;
+            }
+            if other.head_vocal > 0 {
+                self.head_vocal = other.head_vocal;
+            }
+        } else {
+            if other.suggested_out_ms.is_some() {
+                self.suggested_out_ms = other.suggested_out_ms;
+            }
+            if !other.tail_peaks.is_empty() {
+                self.tail_peaks = other.tail_peaks;
+            }
+            if other.tail_vocal > 0 {
+                self.tail_vocal = other.tail_vocal;
+            }
+        }
+        self.energy = if self.energy <= 0.0 {
+            other.energy
+        } else if other.energy > 0.0 {
+            0.5 * (self.energy + other.energy)
+        } else {
+            self.energy
+        };
+    }
+}
+
+pub const WAVEFORM_BINS: usize = 48;
+const ANALYSIS_FFT_N: usize = 4096;
+
+/// Krumhansl-Schmuckler tonal pitch-class profiles for Major and Minor keys (`C..B`).
+const MAJOR_PROFILE: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const MINOR_PROFILE: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+fn pearson_12(a: &[f32; 12], b: &[f32; 12], rot: usize) -> f32 {
+    let ma = a.iter().sum::<f32>() / 12.0;
+    let mb = b.iter().sum::<f32>() / 12.0;
+    let (mut num, mut da, mut db) = (0.0f32, 0.0f32, 0.0f32);
+    for i in 0..12 {
+        let xa = a[(i + rot) % 12] - ma;
+        let xb = b[i] - mb;
+        num += xa * xb;
+        da += xa * xa;
+        db += xb * xb;
+    }
+    let denom = (da * db).sqrt();
+    if denom > 1e-6 { num / denom } else { 0.0 }
+}
+
+/// Analyze mono PCM (`sample_rate`) in 4096-sample frames via `realfft` to estimate
+/// its Camelot musical key, average vocal density (`0..=255`), and per-chunk vocal ratios.
+pub fn analyze_mono_spectrum(mono: &[f32], sample_rate: u32) -> (Option<CamelotKey>, u8, Vec<f32>) {
+    if mono.len() < ANALYSIS_FFT_N || sample_rate < 8000 {
+        return (None, 0, Vec::new());
+    }
+    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(ANALYSIS_FFT_N);
+    let mut input = fft.make_input_vec();
+    let mut output = fft.make_output_vec();
+    let mut scratch = fft.make_scratch_vec();
+    let window: Vec<f32> = (0..ANALYSIS_FFT_N)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / ANALYSIS_FFT_N as f32).cos())
+        .collect();
+
+    let sr = sample_rate as f32;
+    let bin_hz = sr / ANALYSIS_FFT_N as f32;
+    let mut chroma = [0.0f32; 12];
+    let mut vocal_ratios = Vec::with_capacity(mono.len() / ANALYSIS_FFT_N);
+
+    for chunk in mono.chunks_exact(ANALYSIS_FFT_N) {
+        for ((dst, &s), &w) in input.iter_mut().zip(chunk).zip(&window) {
+            *dst = s * w;
+        }
+        if fft.process_with_scratch(&mut input, &mut output, &mut scratch).is_err() {
+            continue;
+        }
+        let mut total_e = 0.0f32;
+        let mut vocal_e = 0.0f32;
+        for (k, c) in output.iter().enumerate().skip(1) {
+            let hz = k as f32 * bin_hz;
+            if hz > 8000.0 {
+                break;
+            }
+            let mag_sq = c.re * c.re + c.im * c.im;
+            if hz >= 50.0 {
+                total_e += mag_sq;
+                if (300.0..=3400.0).contains(&hz) {
+                    vocal_e += mag_sq;
+                }
+            }
+            if (65.0..=2100.0).contains(&hz) {
+                let mag = mag_sq.sqrt();
+                let midi = 69.0 + 12.0 * (hz / 440.0).log2();
+                let nearest = midi.round();
+                let pc = (nearest as i32).rem_euclid(12) as usize;
+                let w = (-2.0 * (midi - nearest).powi(2)).exp();
+                chroma[pc] += mag * w;
+            }
+        }
+        let ratio = if total_e > 1e-8 { (vocal_e / total_e).sqrt().clamp(0.0, 1.0) } else { 0.0 };
+        vocal_ratios.push(ratio);
+    }
+
+    let chroma_sum: f32 = chroma.iter().sum();
+    let key = if chroma_sum > 1e-4 {
+        let mut best_key = None;
+        let mut best_corr = 0.15f32;
+        for pc in 0..12 {
+            let maj = pearson_12(&chroma, &MAJOR_PROFILE, pc);
+            if maj > best_corr {
+                best_corr = maj;
+                best_key = Some(CamelotKey::from_pitch_class(pc, false));
+            }
+            let min = pearson_12(&chroma, &MINOR_PROFILE, pc);
+            if min > best_corr {
+                best_corr = min;
+                best_key = Some(CamelotKey::from_pitch_class(pc, true));
+            }
+        }
+        best_key
+    } else {
+        None
+    };
+
+    let avg_vocal = if vocal_ratios.is_empty() {
+        0
+    } else {
+        let mean = vocal_ratios.iter().sum::<f32>() / vocal_ratios.len() as f32;
+        (mean * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    (key, avg_vocal, vocal_ratios)
+}
+
+/// Downsample RMS/amplitude envelope values into `bins` normalized waveform peaks (`0..=255`).
+pub fn downsample_peaks(levels: &[f32], bins: usize) -> Vec<u8> {
+    if levels.is_empty() || bins == 0 {
+        return Vec::new();
+    }
+    let count = bins.min(levels.len());
+    let max_val = levels.iter().copied().fold(0.0f32, f32::max).max(1e-4);
+    (0..count)
+        .map(|i| {
+            let start = i * levels.len() / count;
+            let end = ((i + 1) * levels.len() / count).max(start + 1).min(levels.len());
+            let peak = levels[start..end].iter().copied().fold(0.0f32, f32::max);
+            ((peak / max_val) * 255.0).round().clamp(0.0, 255.0) as u8
+        })
+        .collect()
+}
+
+/// Locate a clean low-vocal outro/instrumental entry point from tail vocal chunk ratios (`scanned_from` offset).
+pub fn find_low_vocal_tail_ms(
+    vocal_ratios: &[f32],
+    chunk_secs: f32,
+    tail_rms: &[f32],
+    tail_hz: f32,
+    scanned_from: Duration,
+) -> Option<u32> {
+    if vocal_ratios.len() < 20 || chunk_secs <= 0.0 {
+        return None;
+    }
+    // Need >= ~1.5s of sustained low vocal density without being near-silence.
+    let win = (1.5 / chunk_secs).round().max(2.0) as usize;
+    if vocal_ratios.len() <= win {
+        return None;
+    }
+    for i in 0..=vocal_ratios.len() - win {
+        let avg_vocal = vocal_ratios[i..i + win].iter().sum::<f32>() / win as f32;
+        let t_secs = i as f32 * chunk_secs;
+        let rms_idx = ((t_secs * tail_hz).round() as usize).min(tail_rms.len().saturating_sub(1));
+        let rms = tail_rms.get(rms_idx).copied().unwrap_or(0.0);
+        if avg_vocal < 0.42 && rms >= 0.025 {
+            let at = scanned_from + Duration::from_secs_f32(t_secs);
+            return Some(at.as_millis() as u32);
+        }
+    }
+    None
+}
 
 /// Per-pair custom DJ mix settings (`from_track_id -> to_track_id`), persisted on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +505,94 @@ pub fn detect_smart_cue_in(shared: &Arc<Shared>, max_scan: Duration) -> (Duratio
     };
     let mix = (tail.len() >= 45).then(|| analyze_tail_levels(tail, tail.len() as f32 / 50.0));
     (cue, mix)
+}
+
+/// Perform full head-slice analysis (BPM, Camelot key, energy, smart cue-in, vocal ratio & waveform peaks)
+/// from buffered memory without blocking on network downloads.
+pub fn analyze_head_full(shared: &Arc<Shared>, max_scan: Duration) -> Option<TrackAnalysis> {
+    if max_scan < Duration::from_secs(3) {
+        return None;
+    }
+    let decoder = stream::decoder(shared.clone(), false).ok()?;
+    let ch = decoder.channels().get().max(1) as usize;
+    let sr = decoder.sample_rate().get().max(1);
+    let sr_usize = sr as usize;
+    let hop = (sr_usize / 50).max(1) * ch;
+    let max_samples = ((max_scan.as_secs_f64() * f64::from(sr)) as usize).saturating_mul(ch);
+
+    let mut frame_levels = Vec::with_capacity(900);
+    let mut mono = Vec::with_capacity(max_samples / ch + 16);
+    let mut block_sq = 0.0f64;
+    let mut block_count = 0usize;
+    let mut frame_sum = 0.0f32;
+    let mut frame_ch = 0usize;
+    for s in decoder.take(max_samples) {
+        let f = f64::from(s);
+        block_sq += f * f;
+        block_count += 1;
+        if block_count >= hop {
+            frame_levels.push((block_sq / block_count as f64).sqrt() as f32);
+            block_sq = 0.0;
+            block_count = 0;
+        }
+        frame_sum += s;
+        frame_ch += 1;
+        if frame_ch >= ch {
+            mono.push(frame_sum / ch as f32);
+            frame_sum = 0.0;
+            frame_ch = 0;
+        }
+    }
+    if frame_levels.len() < 45 {
+        return None;
+    }
+    let cue = smart_cue_in_from_envelope(&frame_levels, 50.0, max_scan.as_secs_f32());
+    let cue_frame = ((cue.as_secs_f32() * 50.0).round() as usize).min(frame_levels.len());
+    let eval = if frame_levels.len().saturating_sub(cue_frame) >= 45 {
+        &frame_levels[cue_frame..]
+    } else {
+        &frame_levels[..]
+    };
+    let mix = analyze_tail_levels(eval, eval.len() as f32 / 50.0);
+    let (key, head_vocal, _) = analyze_mono_spectrum(&mono, sr);
+    Some(TrackAnalysis {
+        bpm: mix.bpm,
+        key,
+        energy: mix.energy,
+        cue_in_ms: cue.as_millis() as u32,
+        suggested_out_ms: None,
+        head_vocal,
+        tail_vocal: 0,
+        head_peaks: downsample_peaks(&frame_levels, WAVEFORM_BINS),
+        tail_peaks: Vec::new(),
+    })
+}
+
+/// Analyze a decoded tail buffer (`mono` at `sample_rate`, `rms` at `tail_hz`) into a `TrackAnalysis`.
+pub fn analyze_tail_full(
+    rms: &[f32],
+    mono: &[f32],
+    sample_rate: u32,
+    tail_window: Duration,
+    scanned_from: Duration,
+) -> TrackAnalysis {
+    let window_secs = rms.len() as f32 * tail_window.as_secs_f32();
+    let mix = analyze_tail_levels(rms, window_secs);
+    let tail_hz = if tail_window.as_secs_f32() > 0.0 { 1.0 / tail_window.as_secs_f32() } else { 20.0 };
+    let (key, tail_vocal, vocal_ratios) = analyze_mono_spectrum(mono, sample_rate);
+    let chunk_secs = ANALYSIS_FFT_N as f32 / sample_rate.max(1) as f32;
+    let suggested_out_ms = find_low_vocal_tail_ms(&vocal_ratios, chunk_secs, rms, tail_hz, scanned_from);
+    TrackAnalysis {
+        bpm: mix.bpm,
+        key,
+        energy: mix.energy,
+        cue_in_ms: 0,
+        suggested_out_ms,
+        head_vocal: 0,
+        tail_vocal,
+        head_peaks: Vec::new(),
+        tail_peaks: downsample_peaks(rms, WAVEFORM_BINS),
+    }
 }
 
 /// Analyze an already-buffered intro slice (`max_scan` from `skip`) of an incoming
@@ -514,5 +870,86 @@ mod tests {
         let back: ManualMix = serde_json::from_str(&json).unwrap();
         assert_eq!(back, clamped);
         assert_eq!(pair_key("idA", "idB"), "idA->idB");
+    }
+
+    #[test]
+    fn camelot_wheel_maps_keys_and_scores_compatibility() {
+        let a_min = CamelotKey::from_pitch_class(9, true);
+        let c_maj = CamelotKey::from_pitch_class(0, false);
+        let e_min = CamelotKey::from_pitch_class(4, true);
+        let d_min = CamelotKey::from_pitch_class(2, true);
+        let cs_min = CamelotKey::from_pitch_class(1, true);
+        let gs_min = CamelotKey::from_pitch_class(8, true);
+        let f_maj = CamelotKey::from_pitch_class(5, false);
+
+        assert_eq!(a_min.code(), "8A");
+        assert_eq!(a_min.name(), "Am");
+        assert_eq!(c_maj.code(), "8B");
+        assert_eq!(c_maj.name(), "C");
+        assert_eq!(e_min.code(), "9A");
+        assert_eq!(d_min.code(), "7A");
+        assert_eq!(cs_min.code(), "12A");
+        assert_eq!(gs_min.code(), "1A");
+        assert_eq!(f_maj.code(), "7B");
+
+        assert_eq!(a_min.compatibility(a_min), 100);
+        assert_eq!(a_min.compatibility(e_min), 90);
+        assert_eq!(a_min.compatibility(c_maj), 88);
+        assert_eq!(cs_min.compatibility(gs_min), 90);
+        assert_eq!(a_min.compatibility(CamelotKey::from_pitch_class(6, false)), 25);
+    }
+
+    #[test]
+    fn analyze_mono_spectrum_detects_key_and_vocal_band() {
+        // Synthesize A minor triad (A3=220Hz, C4=261.63Hz, E4=329.63Hz, A4=440Hz, E5=659.25Hz)
+        let sr = 16_000u32;
+        let freqs = [220.0f32, 261.63, 329.63, 440.0, 659.25];
+        let mono: Vec<f32> = (0..32_768)
+            .map(|n| {
+                let t = n as f32 / sr as f32;
+                freqs.iter().map(|&f| (std::f32::consts::TAU * f * t).sin() * 0.15).sum()
+            })
+            .collect();
+        let (key, vocal, ratios) = analyze_mono_spectrum(&mono, sr);
+        let k = key.expect("A minor key detected");
+        assert!(k == CamelotKey { number: 8, minor: true } || k == CamelotKey { number: 8, minor: false }, "got {k:?}");
+        assert!(vocal > 80 && !ratios.is_empty());
+    }
+
+    #[test]
+    fn downsample_peaks_and_track_analysis_merge_work_cleanly() {
+        let env = vec![0.1, 0.2, 0.8, 0.4, 0.5, 1.0, 0.2, 0.1];
+        let peaks = downsample_peaks(&env, 4);
+        assert_eq!(peaks.len(), 4);
+        assert_eq!(peaks[2], 255);
+        assert!(peaks[0] < peaks[1]);
+
+        let mut base = TrackAnalysis::default();
+        let head = TrackAnalysis {
+            bpm: Some(124.0),
+            key: Some(CamelotKey { number: 8, minor: true }),
+            energy: 0.4,
+            cue_in_ms: 9500,
+            head_vocal: 120,
+            head_peaks: vec![10, 200, 255],
+            ..Default::default()
+        };
+        let tail = TrackAnalysis {
+            bpm: Some(124.0),
+            key: Some(CamelotKey { number: 8, minor: true }),
+            energy: 0.6,
+            suggested_out_ms: Some(180_000),
+            tail_vocal: 70,
+            tail_peaks: vec![220, 140, 30],
+            ..Default::default()
+        };
+        base.merge_from(head, true);
+        base.merge_from(tail, false);
+        assert_eq!(base.bpm, Some(124.0));
+        assert_eq!(base.cue_in_ms, 9500);
+        assert_eq!(base.suggested_out_ms, Some(180_000));
+        assert!((base.energy - 0.5).abs() < 1e-4);
+        assert_eq!(base.head_peaks, vec![10, 200, 255]);
+        assert_eq!(base.tail_peaks, vec![220, 140, 30]);
     }
 }

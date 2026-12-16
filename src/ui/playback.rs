@@ -757,6 +757,7 @@ impl App {
         self.ended = false;
         let before = self.generation;
         self.generation = self.alloc_generation();
+        self.remember_gen_track(self.generation, &track.id);
         self.queue.expect_playback(self.generation);
         // The same play going on (a download that broke off, a video swapped for its song):
         // Last.fm and ListenBrainz have heard of it, and it may have been scrobbled.
@@ -1008,6 +1009,32 @@ impl App {
         self.audio.set_next_mix(spec);
     }
 
+    pub(super) fn remember_gen_track(&mut self, generation: u64, track_id: &str) {
+        if self.gen_tracks.len() >= 16 {
+            self.gen_tracks.pop_front();
+        }
+        self.gen_tracks.push_back((generation, track_id.to_owned()));
+    }
+
+    pub(super) fn cache_track_analysis(&mut self, generation: u64, head: bool, analysis: crate::audio::automix::TrackAnalysis) {
+        let Some(track_id) = self
+            .gen_tracks
+            .iter()
+            .rev()
+            .find(|(g, _)| *g == generation)
+            .map(|(_, id)| id.clone())
+        else {
+            return;
+        };
+        const MAX_CACHE: usize = 350;
+        if !self.mix_cache.contains_key(&track_id) && self.mix_cache.len() >= MAX_CACHE
+            && let Some(evict) = self.mix_cache.keys().next().cloned()
+        {
+            self.mix_cache.remove(&evict);
+        }
+        self.mix_cache.entry(track_id).or_default().merge_from(analysis, head);
+    }
+
     /// Stage the next track's decoder ahead of the current song's end for gapless handoff.
     pub(super) fn stage_next(&mut self, after: u64) {
         if after != self.generation || !self.gapless || self.crossfade || self.jam.guest() || !self.audio.status.started(after) {
@@ -1104,6 +1131,7 @@ impl App {
         self.left_at_end();
         self.left_from = self.current().map(|t| t.id.clone());
         self.generation = generation;
+        self.remember_gen_track(generation, &self.current_id().map(str::to_owned).unwrap_or_else(|| staged.track.id.clone()));
         // The next song starts from the setting, not the switch's choice of the one before.
         self.video_choice = None;
         self.recoveries = 0;

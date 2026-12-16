@@ -998,6 +998,10 @@ pub struct App {
     handoff: bool,
     /// Per-pair custom DJ mix settings (`from_id->to_id`), saved on disk.
     manual_mixes: std::collections::HashMap<String, crate::audio::automix::ManualMix>,
+    /// Cached per-track musical analysis (BPM, Camelot key, energy, cue points, vocal map, waveform).
+    mix_cache: std::collections::HashMap<String, crate::audio::automix::TrackAnalysis>,
+    /// Recent `(generation, track_id)` mappings so background head/tail analyses resolve cleanly.
+    gen_tracks: std::collections::VecDeque<(u64, String)>,
     /// Outgoing track ID held across `next()` / `Ending` so `start_current` can apply manual cue-in.
     transition_from: Option<String>,
     /// Last `(from_id, to_id, spec)` pushed to the audio thread via `SetNextMix`.
@@ -1688,6 +1692,8 @@ impl App {
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
             manual_mixes: get("manual_mixes").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            mix_cache: get("mix_analysis_cache").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            gen_tracks: std::collections::VecDeque::with_capacity(16),
             transition_from: None,
             synced_next_mix: None,
             transition_from_thumbs: None,
@@ -3511,6 +3517,7 @@ impl App {
             storage.set_string("resume_points", serde_json::to_string(&self.resume).unwrap_or_default());
             storage.set_string("playlist_left_at", serde_json::to_string(&self.left_lists).unwrap_or_default());
             storage.set_string("manual_mixes", serde_json::to_string(&self.manual_mixes).unwrap_or_default());
+            storage.set_string("mix_analysis_cache", serde_json::to_string(&self.mix_cache).unwrap_or_default());
         }
         for (k, v) in self.imported.iter().flatten() {
             storage.set_string(k, v.clone());

@@ -86,6 +86,7 @@ impl App {
                 AudioEvent::GaplessAdvanced { generation } => self.on_gapless_advanced(generation),
                 AudioEvent::Interrupted { generation, at, failure } if generation == self.generation => self.recover(at, failure),
                 AudioEvent::Interrupted { .. } => {}
+                AudioEvent::Analyzed { generation, head, analysis } => self.cache_track_analysis(generation, head, *analysis),
                 AudioEvent::Error(e) => self.toast(e),
             }
         }

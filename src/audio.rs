@@ -96,6 +96,8 @@ pub enum AudioEvent {
     /// The song's download failed, so playback stopped at `at` (or a seek to `at`
     /// couldn't be served). Reopening the song there resolves a fresh stream.
     Interrupted { generation: u64, at: Duration, failure: stream::DownloadFailure },
+    /// Background head/tail musical analysis finished for playback `generation`.
+    Analyzed { generation: u64, head: bool, analysis: Box<automix::TrackAnalysis> },
     Error(String),
 }
 
@@ -1044,19 +1046,19 @@ impl Tail {
         Self { silence: window * (levels.len() - end) as u32, fade: window * (end - fade_from) as u32 }
     }
 
-    /// How `shared`'s song (`length` long) ends, plus its AutoMix tail BPM. Only its tail
-    /// is decoded, by a second decoder over the same buffer.
-    fn scan(shared: Arc<Shared>, length: Duration) -> Option<ScannedTail> {
+    /// How `shared`'s song (`length` long) ends, plus full AutoMix tail analysis (BPM, Camelot key,
+    /// vocal map, waveform peaks). Only its tail is decoded, by a second decoder over the same buffer.
+    fn scan(shared: Arc<Shared>, length: Duration) -> Option<(ScannedTail, automix::TrackAnalysis)> {
         let mut d = stream::decoder(shared, true).ok()?;
         let from = length.saturating_sub(TAIL);
         if !from.is_zero() {
             rodio::Source::try_seek(&mut d, from).ok()?;
         }
         let (ch, rate) = (rodio::Source::channels(&d).get() as usize, rodio::Source::sample_rate(&d).get());
-        let (dbs, rms) = levels_and_rms(&mut d, ch, rate);
+        let (dbs, rms, mono) = levels_rms_and_mono(&mut d, ch, rate);
         let tail = Self::measure(&dbs, TAIL_WINDOW);
-        let bpm = automix::analyze_tail_levels(&rms, rms.len() as f32 * TAIL_WINDOW.as_secs_f32()).bpm;
-        Some(ScannedTail { tail, bpm })
+        let analysis = automix::analyze_tail_full(&rms, &mono, rate, TAIL_WINDOW, from);
+        Some((ScannedTail { tail, bpm: analysis.bpm }, analysis))
     }
 
     /// It's fading out by itself through at least half of what's `left` of its music.
@@ -1097,22 +1099,44 @@ fn skip_exact(src: &mut impl Iterator<Item = f32>, channels: usize, rate: u32, d
     Duration::from_secs_f64((consumed / channels) as f64 / f64::from(rate))
 }
 
-/// The loudness (dBFS) and linear RMS of each `TAIL_WINDOW` of `src`, to its end.
-fn levels_and_rms(src: &mut impl Iterator<Item = f32>, channels: usize, rate: u32) -> (Vec<f32>, Vec<f32>) {
-    let n = ((TAIL_WINDOW.as_secs_f64() * rate as f64) as usize).max(1) * channels;
+/// The loudness (dBFS), linear RMS of each `TAIL_WINDOW`, and summed mono PCM for spectral analysis.
+fn levels_rms_and_mono(src: &mut impl Iterator<Item = f32>, channels: usize, rate: u32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let ch = channels.max(1);
+    let frames_per_win = ((TAIL_WINDOW.as_secs_f64() * f64::from(rate)) as usize).max(1);
     let mut dbs = Vec::new();
     let mut rms = Vec::new();
-    while let Some(amp) = window_rms(src, n) {
-        dbs.push(20.0 * amp.log10());
-        rms.push(amp);
+    let mut mono = Vec::new();
+    let mut done = false;
+    while !done {
+        let (mut sum_sq, mut count, mut f_sum, mut f_ch) = (0.0f32, 0usize, 0.0f32, 0usize);
+        for _ in 0..(frames_per_win * ch) {
+            let Some(s) = src.next() else {
+                done = true;
+                break;
+            };
+            sum_sq += s * s;
+            count += 1;
+            f_sum += s;
+            f_ch += 1;
+            if f_ch == ch {
+                mono.push(f_sum / ch as f32);
+                f_sum = 0.0;
+                f_ch = 0;
+            }
+        }
+        if count > 0 {
+            let amp = (sum_sq / count as f32).sqrt();
+            dbs.push(20.0 * amp.log10());
+            rms.push(amp);
+        }
     }
-    (dbs, rms)
+    (dbs, rms, mono)
 }
 
 /// The loudness of each `TAIL_WINDOW` of `src`, to its end.
 #[cfg_attr(not(test), allow(dead_code))]
 fn levels(src: &mut impl Iterator<Item = f32>, channels: usize, rate: u32) -> Vec<f32> {
-    levels_and_rms(src, channels, rate).0
+    levels_rms_and_mono(src, channels, rate).0
 }
 
 fn window_rms(src: &mut impl Iterator<Item = f32>, n: usize) -> Option<f32> {
@@ -2310,6 +2334,17 @@ fn run(
                 status.playing.store(true, Ordering::Relaxed);
                 let _ = events.send(AudioEvent::Started { generation });
                 wake();
+                if !s.feed && at.is_zero() {
+                    let (ev_bg, s_bg) = (events.clone(), s.clone());
+                    std::thread::spawn(move || {
+                        let avail = s_bg.head_in_memory().saturating_sub(LEAD_MARGIN).min(Duration::from_secs(12));
+                        if avail >= Duration::from_secs(4)
+                            && let Some(analysis) = automix::analyze_head_full(&s_bg, avail)
+                        {
+                            let _ = ev_bg.send(AudioEvent::Analyzed { generation, head: true, analysis: Box::new(analysis) });
+                        }
+                    });
+                }
             }
             Ok(AudioCmd::QueueNext { after, generation, tempo: next_tempo, song_ms: next_song_ms, shared: s, fallback_duration_ms }) => {
                 let prev_failed = (after == current
@@ -2875,20 +2910,19 @@ fn run(
             // Where its music ends is looked for a while before, once it's all here: a
             // second decoder then never waits on (or steers) the download. (Long mixes,
             // never kept whole, end as before.)
-            if fades
-                && current_next_mix.and_then(|m| m.mix_out_ms).is_none()
+            if (fades || !shared.as_ref().is_some_and(|s| s.feed))
                 && tail.is_none()
                 && let (Some(d), Some(s)) = (length, &shared)
                 && pos + TAIL * 2 >= d
                 && s.is_complete()
             {
-                let (slot, s) = (Arc::new(std::sync::OnceLock::new()), s.clone());
+                let (slot, s, ev_tail, tail_gen) = (Arc::new(std::sync::OnceLock::new()), s.clone(), events.clone(), current);
                 tail = Some(slot.clone());
                 std::thread::spawn(move || {
-                    let found = Tail::scan(s, d);
-                    log::debug!("audio: song ends {found:?}");
-                    if let Some(t) = found {
-                        let _ = slot.set(t);
+                    if let Some((scanned, analysis)) = Tail::scan(s, d) {
+                        log::debug!("audio: song ends {scanned:?}");
+                        let _ = slot.set(scanned);
+                        let _ = ev_tail.send(AudioEvent::Analyzed { generation: tail_gen, head: false, analysis: Box::new(analysis) });
                     }
                 });
             }
