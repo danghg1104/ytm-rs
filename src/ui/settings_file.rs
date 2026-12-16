@@ -18,7 +18,7 @@ pub const MAX_BYTES: u64 = 1 << 20;
 /// The preferences a settings file holds, by their key in the app's saved settings.
 pub const KEYS: &[&str] = &[
     // Playback
-    "autoplay", "double_click_to_play", "smart_shuffle", "shuffle_unplayed_albums", "normalize", "log_volume", "volume_step", "pause_fade", "skip_silence",
+    "autoplay", "double_click_to_play", "smart_shuffle", "shuffle_unplayed_albums", "normalize", "night_loudness", "log_volume", "volume_step", "pause_fade", "skip_silence",
     "pick_up_queue", "resume_on_open", "keep_screen_on", "high_quality", "mobile_data_saver", "backup_stream", "play_songs", "show_video", "video_quality",
     "video_fill", "ambient_light", "animated_covers", "sponsorblock", "gapless", "crossfade", "crossfade_secs", "crossfade_style",
     "crossfade_skips", "eq", "eq_gains", "eq_no_clip", "crossfeed", "mono", "balance", "tempo", "keep_pitch", "reverb_room",
@@ -29,7 +29,7 @@ pub const KEYS: &[&str] = &[
     "ratings_player_button", "ratings_list_icons", "ratings_dim_disliked", "ratings_skip_disliked", "ratings_confirm_unlike",
     "ratings_unlike_notices", "ratings_dislike_notices", "ratings_unlike_hold_ms",
     // Downloads
-    "download_liked", "keep_downloaded_playlists", "kept_cleanup", "download_folder_per_list", "download_folder_per_artist", "download_lyrics", "download_format", "download_opus_only",
+    "download_liked", "keep_downloaded_playlists", "smart_wifi_cache", "kept_cleanup", "download_folder_per_list", "download_folder_per_artist", "download_lyrics", "download_format", "download_opus_only",
     // Look
     "language", "appearance", "custom_accent", "theme", "font", "accent_controls", "anim_bg", "bg_speed", "bg_brightness",
     "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "reactive_bg", "visualizer", "dim_bright",

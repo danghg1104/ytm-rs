@@ -16,10 +16,15 @@ const CEILING: f32 = 0.891;
 pub const LOOKAHEAD_MS: u32 = 2;
 /// How quickly it lets go once the peaks have passed.
 const RELEASE_MS: f32 = 100.0;
+const NIGHT_ATTACK_MS: f32 = 80.0;
+const NIGHT_RELEASE_MS: f32 = 600.0;
+const NIGHT_GAIN_GLIDE_MS: f32 = 45.0;
 
 pub struct Limiter {
     /// Off, it passes everything through, the same lookahead behind.
     on: Arc<AtomicBool>,
+    /// Night Loudness mode: gently lifts quiet passages & tames sudden loud peaks.
+    night: Arc<AtomicBool>,
     /// On as well before this frame: the stage before it turns peaks up (balance,
     /// crossfeed), and what it turned up is still in the lookahead after it stops.
     boost_until: u64,
@@ -34,6 +39,12 @@ pub struct Limiter {
     lookahead: u64,
     /// The loudest sample of the frame coming in.
     peak: f32,
+    night_peak: f32,
+    night_env: f32,
+    night_gain: f32,
+    night_attack: f32,
+    night_release: f32,
+    night_gain_k: f32,
     /// Off, with nothing turned down: `peaks` isn't kept up (it's built again from `delay`
     /// when it turns on), which saves a deque's work on every frame of every song.
     idle: bool,
@@ -48,9 +59,11 @@ impl Limiter {
         let lookahead = (sample_rate as u64 * LOOKAHEAD_MS as u64 / 1000).max(2);
         // Down within the lookahead: after it, less than 0.3% of the way is left.
         let attack = 1.0 - (-6.0 / (lookahead - 1) as f32).exp();
-        let release = 1.0 - (-1000.0 / (RELEASE_MS * sample_rate.max(1) as f32)).exp();
+        let sr = sample_rate.max(1) as f32;
+        let release = 1.0 - (-1000.0 / (RELEASE_MS * sr)).exp();
         Self {
             on,
+            night: Arc::new(AtomicBool::new(false)),
             boost_until: 0,
             channels,
             delay: vec![0.0; lookahead as usize * channels],
@@ -59,11 +72,22 @@ impl Limiter {
             frame: 0,
             lookahead,
             peak: 0.0,
+            night_peak: 0.0,
+            night_env: 0.0,
+            night_gain: 1.0,
+            night_attack: 1.0 - (-1000.0 / (NIGHT_ATTACK_MS * sr)).exp(),
+            night_release: 1.0 - (-1000.0 / (NIGHT_RELEASE_MS * sr)).exp(),
+            night_gain_k: 1.0 - (-1000.0 / (NIGHT_GAIN_GLIDE_MS * sr)).exp(),
             idle: false,
             gain: 1.0,
             attack,
             release,
         }
+    }
+
+    pub fn with_night(mut self, night: Arc<AtomicBool>) -> Self {
+        self.night = night;
+        self
     }
 
     /// On as well for the frame about to come in, and until it's out.
@@ -79,12 +103,18 @@ impl Limiter {
         if channel == 0 && self.idle && self.active() {
             self.rebuild_peaks();
         }
+        let leveled = if !self.idle && (self.night.load(Ordering::Relaxed) || (self.night_gain - 1.0).abs() > 1e-5) {
+            self.night_peak = self.night_peak.max(s.abs());
+            s * self.night_gain
+        } else {
+            s
+        };
         // Off, it's still the same lookahead behind: dropping the delay would move the
         // music 2 ms the moment it's turned on or off, and that's a click.
-        let out = std::mem::replace(&mut self.delay[self.at], s);
+        let out = std::mem::replace(&mut self.delay[self.at], leveled);
         self.at = (self.at + 1) % self.delay.len();
         if !self.idle {
-            self.peak = self.peak.max(s.abs());
+            self.peak = self.peak.max(leveled.abs());
         }
         if channel + 1 >= self.channels {
             self.end_frame();
@@ -94,7 +124,7 @@ impl Limiter {
 
     /// It may turn the music down for the frame coming in.
     fn active(&self) -> bool {
-        self.frame < self.boost_until || self.on.load(Ordering::Relaxed)
+        self.frame < self.boost_until || self.on.load(Ordering::Relaxed) || self.night.load(Ordering::Relaxed)
     }
 
     fn end_frame(&mut self) {
@@ -102,6 +132,32 @@ impl Limiter {
             self.frame += 1;
             return;
         }
+        let night_on = self.night.load(Ordering::Relaxed);
+        let raw_peak = std::mem::take(&mut self.night_peak);
+        let target_night = if night_on {
+            let k_env = if raw_peak > self.night_env { self.night_attack } else { self.night_release };
+            self.night_env += (raw_peak - self.night_env) * k_env;
+            if self.night_env > 1e-4 {
+                let db = 20.0 * self.night_env.log10();
+                let boost = if db < -24.0 {
+                    let fade = ((db + 50.0) / 10.0).clamp(0.0, 1.0);
+                    ((-24.0 - db) * 0.55).min(6.0) * fade
+                } else {
+                    0.0
+                };
+                let cut = if db > -15.0 { (db + 15.0) * 0.65 } else { 0.0 };
+                10f32.powf((boost - cut) / 20.0)
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        self.night_gain += (target_night - self.night_gain) * self.night_gain_k;
+        if !night_on && (self.night_gain - 1.0).abs() < 1e-4 {
+            self.night_gain = 1.0;
+        }
+
         let peak = std::mem::take(&mut self.peak);
         self.push_peak(self.frame, peak);
         while self.peaks.front().is_some_and(|&(f, _)| f + self.lookahead <= self.frame) {
@@ -116,7 +172,7 @@ impl Limiter {
         // Letting go, f32 stops a hair short of 1 (about 1/7000 under, -0.001 dB, at
         // 48 kHz), where a step no longer moves it: from there it's 1.
         self.gain = if want == 1.0 && next == self.gain { 1.0 } else { next };
-        if !active && self.gain == 1.0 {
+        if !active && self.gain == 1.0 && (self.night_gain - 1.0).abs() < 1e-5 {
             self.idle = true;
             self.peaks.clear();
         }
@@ -248,5 +304,25 @@ mod tests {
         let out = run(&mut l, 4_800, |i| sine(i, 0.95));
         assert_eq!(out[1_000 * 2], sine(1_000 - 96, 0.95));
         assert!(out.iter().all(|s| s.abs() <= 0.95));
+    }
+
+    #[test]
+    fn night_loudness_lifts_quiet_and_tames_loud_without_noise_floor_boost() {
+        let mut l = Limiter::new(Arc::new(AtomicBool::new(false)), 48_000, 2)
+            .with_night(Arc::new(AtomicBool::new(true)));
+        // Quiet passage (-36 dBFS, ~0.0158): boosted significantly after envelope settles.
+        let quiet = run(&mut l, 32_000, |i| sine(i, 0.016));
+        let quiet_peak = quiet[28_000 * 2..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(quiet_peak > 0.022, "expected quiet boost, got peak {quiet_peak}");
+
+        // Loud passage (0 dBFS, 1.0): attenuated below CEILING safely.
+        let loud = run(&mut l, 32_000, |i| sine(i, 1.0));
+        let loud_peak = loud[28_000 * 2..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(loud_peak < 0.75, "expected loud taming, got peak {loud_peak}");
+
+        // Near-silence noise floor (-65 dBFS, ~0.00056): left unboosted.
+        let floor = run(&mut l, 48_000, |i| sine(i, 0.00056));
+        let floor_peak = floor[44_000 * 2..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(floor_peak < 0.0008, "noise floor must not boost, got {floor_peak}");
     }
 }

@@ -15,7 +15,7 @@ pub const MAX_DB: f32 = 12.0;
 pub type Gains = [f32; 10];
 
 /// Ready-made curves, in band order.
-pub const PRESETS: [(&str, Gains); 10] = [
+pub const PRESETS: [(&str, Gains); 14] = [
     ("Flat", [0.0; 10]),
     ("Bass boost", [6.0, 5.0, 4.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ("Treble boost", [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 2.0, 4.0, 5.0, 6.0]),
@@ -27,6 +27,11 @@ pub const PRESETS: [(&str, Gains); 10] = [
     ("Classical", [3.0, 2.0, 1.0, 0.0, 0.0, 0.0, -1.0, 1.0, 2.0, 3.0]),
     // Ears lose bass and treble first as it gets quieter: this puts them back.
     ("Late night", [5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 4.0]),
+    // Device-tailored profiles for mobile headphones, TWS earbuds, and phone speakers.
+    ("In-Ear", [2.5, 1.5, 0.5, -0.5, 0.0, 1.0, 1.5, 0.5, 1.5, 1.0]),
+    ("Over-Ear", [2.0, 1.0, 0.0, 0.0, 0.5, 1.0, 2.0, 2.5, 2.0, 1.5]),
+    ("Phone speaker", [-6.0, -3.0, 1.0, 2.5, 3.0, 3.5, 3.0, 2.0, 1.0, -1.0]),
+    ("TWS earbuds", [3.0, 2.0, 1.0, 0.0, 0.5, 1.5, 2.0, 1.0, 2.0, 1.5]),
 ];
 
 /// The preset these gains are, if any.

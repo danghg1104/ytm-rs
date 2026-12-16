@@ -3309,6 +3309,12 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
+        setting_row(ui, tr!("settings-night-loudness"), Some(tr!("settings-night-loudness-desc")), |ui| {
+            if toggle(ui, &mut app.night_loudness, tr!("settings-night-loudness")).changed() {
+                app.audio.set_night_loudness(app.night_loudness);
+            }
+        });
+        divider(ui);
         setting_row(ui, tr!("settings-logarithmic-volume"), Some(tr!("settings-logarithmic-volume-desc")), |ui| {
             if toggle(ui, &mut app.log_volume, tr!("settings-logarithmic-volume")).changed() {
                 app.audio.set_log_volume(app.log_volume);
@@ -3463,6 +3469,10 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, tr!("settings-keep-downloaded-playlists"), Some(tr!("settings-keep-downloaded-playlists-desc")), |ui| {
             toggle(ui, &mut app.keep_downloaded_playlists, tr!("settings-keep-downloaded-playlists"));
+        });
+        divider(ui);
+        setting_row(ui, tr!("settings-smart-wifi-cache"), Some(tr!("settings-smart-wifi-cache-desc")), |ui| {
+            toggle(ui, &mut app.smart_wifi_cache, tr!("settings-smart-wifi-cache"));
         });
         divider(ui);
         setting_row(ui, tr!("settings-kept-cleanup"), Some(tr!("settings-kept-cleanup-desc")), |ui| {
@@ -5386,6 +5396,10 @@ fn eq_preset_message(name: &str) -> Option<&'static str> {
         "Acoustic" => tr!("settings-eq-acoustic"),
         "Classical" => tr!("settings-eq-classical"),
         "Late night" => tr!("settings-eq-late-night"),
+        "In-Ear" => tr!("settings-eq-in-ear"),
+        "Over-Ear" => tr!("settings-eq-over-ear"),
+        "Phone speaker" => tr!("settings-eq-phone-speaker"),
+        "TWS earbuds" => tr!("settings-eq-tws-earbuds"),
         _ => return None,
     })
 }

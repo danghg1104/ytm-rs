@@ -734,6 +734,10 @@ pub struct App {
     download_liked: bool,
     /// Settings › Downloads › Keep downloaded playlists synced: Download on a playlist also turns on Keep downloaded.
     keep_downloaded_playlists: bool,
+    /// Settings › Downloads › Smart Wi-Fi cache: pre-saves top played tracks on unmetered Wi-Fi.
+    smart_wifi_cache: bool,
+    smart_cached_ids: HashSet<String>,
+    smart_cache_due: Option<std::time::Instant>,
     /// The other playlists kept downloaded (their page's More › Keep downloaded): songs
     /// that join them are downloaded too.
     kept_downloaded: Vec<String>,
@@ -969,6 +973,8 @@ pub struct App {
     eq_on: bool,
     eq_gains: crate::audio::eq::Gains,
     eq_no_clip: bool,
+    /// Night loudness dynamic leveling (quiet lift + peak tame).
+    night_loudness: bool,
     /// Crossfeed, mono and balance.
     stereo: crate::audio::stereo::Settings,
     /// Playback speed: whether it's on (saved, and it puts a button in the player bar),
@@ -1461,6 +1467,9 @@ impl App {
             liked: HashSet::new(),
             download_liked: get("download_liked").is_some_and(|v| v == "1"),
             keep_downloaded_playlists: get("keep_downloaded_playlists").is_some_and(|v| v == "1"),
+            smart_wifi_cache: get("smart_wifi_cache").map_or(cfg!(target_os = "android"), |v| v == "1"),
+            smart_cached_ids: HashSet::new(),
+            smart_cache_due: None,
             kept_downloaded: get("kept_downloaded").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             kept_pending: HashMap::new(),
             kept_followup: HashMap::new(),
@@ -1668,6 +1677,7 @@ impl App {
             eq_on: get("eq").is_some_and(|v| v == "1"),
             eq_gains: get("eq_gains").and_then(|v| parse_gains(&v)).unwrap_or_default(),
             eq_no_clip: get("eq_no_clip").is_none_or(|v| v == "1"),
+            night_loudness: get("night_loudness").is_some_and(|v| v == "1"),
             stereo: crate::audio::stereo::Settings {
                 crossfeed: get("crossfeed").map(|v| crate::audio::stereo::Crossfeed::from_key(&v)).unwrap_or_default(),
                 mono: get("mono").is_some_and(|v| v == "1"),
@@ -1874,6 +1884,7 @@ impl App {
         app.audio.set_pause_fade(app.pause_fade);
         app.audio.set_skip_silence(app.skip_silence);
         app.set_eq();
+        app.audio.set_night_loudness(app.night_loudness);
         app.audio.set_stereo(app.stereo);
         // The entry starts the copy that wrote it: point it at this one, in case it moved.
         if app.autostart != crate::autostart::Start::Off
@@ -2517,6 +2528,7 @@ impl eframe::App for App {
             }
         }
         self.sync_quality_policy();
+        self.tick_smart_cache();
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();
@@ -3441,6 +3453,7 @@ impl App {
         storage.set_string("sponsorblock", b(self.sponsorblock));
         storage.set_string("download_liked", b(self.download_liked));
         storage.set_string("keep_downloaded_playlists", b(self.keep_downloaded_playlists));
+        storage.set_string("smart_wifi_cache", b(self.smart_wifi_cache));
         storage.set_string("kept_cleanup", b(crate::downloads::cleanup()));
         storage.set_string("kept_downloaded", serde_json::to_string(&self.kept_downloaded).unwrap_or_default());
         storage.set_string("gapless", b(self.gapless));
@@ -3451,6 +3464,7 @@ impl App {
         storage.set_string("eq", b(self.eq_on));
         storage.set_string("eq_gains", self.eq_gains.map(|g| g.to_string()).join(","));
         storage.set_string("eq_no_clip", b(self.eq_no_clip));
+        storage.set_string("night_loudness", b(self.night_loudness));
         storage.set_string("crossfeed", self.stereo.crossfeed.key().to_owned());
         storage.set_string("mono", b(self.stereo.mono));
         storage.set_string("balance", self.stereo.balance.to_string());
@@ -4257,12 +4271,63 @@ impl App {
             self.backend.set_high_quality(want);
         }
     }
+
+    pub(super) fn tick_smart_cache(&mut self) {
+        const SMART_CACHE_SESSION_LIMIT: usize = 4;
+        const SMART_CACHE_COOLDOWN: Duration = Duration::from_secs(12);
+        if self.smart_cached_ids.len() >= SMART_CACHE_SESSION_LIMIT {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.smart_cache_due.is_some_and(|due| now < due) {
+            return;
+        }
+        let metered = crate::media::is_metered();
+        let power_save = crate::media::is_power_save();
+        if !self.smart_wifi_cache || !self.logged_in || metered || power_save {
+            return;
+        }
+        let Some(snap) = crate::local_stats::snapshot(12) else {
+            self.smart_cache_due = Some(now + SMART_CACHE_COOLDOWN);
+            return;
+        };
+        if let Some(track) = pick_smart_cache_track(
+            self.smart_wifi_cache,
+            self.logged_in,
+            metered,
+            power_save,
+            &snap.top_tracks,
+            |id| self.smart_cached_ids.contains(id) || crate::downloads::path(id).is_some(),
+        ) {
+            self.smart_cached_ids.insert(track.id.clone());
+            self.backend.request(Req::SmartCache(track));
+        }
+        self.smart_cache_due = Some(now + SMART_CACHE_COOLDOWN);
+    }
+}
+
+pub(super) fn pick_smart_cache_track(
+    enabled: bool,
+    logged_in: bool,
+    metered: bool,
+    power_save: bool,
+    top_tracks: &[(Track, usize)],
+    mut already_cached: impl FnMut(&str) -> bool,
+) -> Option<Track> {
+    if !enabled || !logged_in || metered || power_save {
+        return None;
+    }
+    top_tracks
+        .iter()
+        .find(|(t, plays)| *plays >= 2 && !t.id.is_empty() && !already_cached(&t.id))
+        .map(|(t, _)| t.clone())
 }
 
 #[cfg(test)]
 mod pin_tests {
-    use super::{allow_prefetch, distinct_pins, effective_high_quality, effective_video_on, effective_video_quality, pinned};
+    use super::{allow_prefetch, distinct_pins, effective_high_quality, effective_video_on, effective_video_quality, pick_smart_cache_track, pinned};
     use crate::destination::Destination;
+    use crate::model::Track;
 
     #[test]
     fn network_and_power_adaptation_policy() {
@@ -4296,5 +4361,20 @@ mod pin_tests {
         // An empty id is nothing pinned.
         assert_eq!(pinned(Some(String::new()), Some("Desk".into())), None);
         assert_eq!(pinned(Some("wasapi:a".into()), None), Some((Destination::Local(Some("wasapi:a".into())), String::new())));
+    }
+
+    #[test]
+    fn smart_cache_picks_un_cached_favorites_only_on_wifi() {
+        let t1 = Track { id: "a".into(), title: "One hit".into(), ..Default::default() };
+        let t2 = Track { id: "b".into(), title: "Replay".into(), ..Default::default() };
+        let t3 = Track { id: "c".into(), title: "Top".into(), ..Default::default() };
+        let top = vec![(t1, 1), (t2, 3), (t3, 5)];
+        // Never runs on metered networks or battery saver or disabled.
+        assert!(pick_smart_cache_track(false, true, false, false, &top, |_| false).is_none());
+        assert!(pick_smart_cache_track(true, true, true, false, &top, |_| false).is_none());
+        assert!(pick_smart_cache_track(true, true, false, true, &top, |_| false).is_none());
+        assert!(pick_smart_cache_track(true, false, false, false, &top, |_| false).is_none());
+        // Skips 1-play tracks and already cached tracks.
+        assert_eq!(pick_smart_cache_track(true, true, false, false, &top, |id| id == "b").map(|t| t.id), Some("c".into()));
     }
 }

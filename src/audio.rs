@@ -127,6 +127,8 @@ pub struct AudioStatus {
     normalize: AtomicU8,
     /// The limiter's on, for songs normalization turns up.
     limit: Arc<AtomicBool>,
+    /// Night loudness mode: gently balances quiet verses & loud peaks.
+    night_loudness: Arc<AtomicBool>,
     /// What normalization does to the playing song, in dB (f32 bits); NaN when it does
     /// nothing (off, or YouTube gave no loudness for it).
     norm_db: AtomicU32,
@@ -723,6 +725,10 @@ impl AudioHandle {
         self.status.normalize.store(level as u8, Ordering::Relaxed);
         self.status.limit.store(level != Normalize::Off, Ordering::Relaxed);
         self.send(AudioCmd::Refresh);
+    }
+
+    pub fn set_night_loudness(&self, on: bool) {
+        self.status.night_loudness.store(on, Ordering::Relaxed);
     }
 
     /// How far normalization turns the playing song up (positive) or down, in dB; None
@@ -1873,7 +1879,8 @@ impl Bridge {
         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
         let reverb = reverb::Reverb::new(status.reverb.clone(), rate);
         let stereo = stereo.then(|| stereo::Stereo::new(status.stereo.clone(), rate));
-        let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
+        let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels)
+            .with_night(status.night_loudness.clone());
         Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, reverb, stereo, limiter }
     }
 }
