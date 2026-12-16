@@ -35,6 +35,11 @@ fn has_stand_in(playing_as: bool, song_on_show: bool) -> bool {
     playing_as || song_on_show
 }
 
+/// Whether a play boundary should crossfade via `AudioCmd::Handoff` (including manual cue-in starts).
+fn allow_crossfade_handoff(handoff: bool, at_zero: bool, has_override_start: bool, guest: bool) -> bool {
+    handoff && ((at_zero && !has_override_start) || guest)
+}
+
 /// Whether a track has a song version to play in its place: "Songs not videos" allows one,
 /// it's a music video, and not in a jam, which plays the host's exact upload.
 fn has_song_version(play_songs: bool, music_video: bool, jam: bool) -> bool {
@@ -737,7 +742,14 @@ impl App {
         // Likewise a song's music video.
         let carried = if kept || (at.is_zero() && !swap) || self.jam.active() { None } else { self.playing_as().cloned() };
         // A link's time is a new play starting partway in: no picking up, as from 0:00.
-        let from = linked.unwrap_or(at);
+        // Manual mix cue-in jumps straight to the configured entry point during a handoff.
+        let manual_cue = (self.handoff && at.is_zero() && !swap && !kept && linked.is_none() && resumed.is_none())
+            .then(|| self.transition_from.as_deref().and_then(|from_id| self.manual_mix_for(from_id, &track.id)))
+            .flatten()
+            .filter(|m| m.mix_in_ms > 0)
+            .map(|m| Duration::from_millis(u64::from(m.mix_in_ms)))
+            .unwrap_or(Duration::ZERO);
+        let from = linked.unwrap_or_else(|| if at.is_zero() { manual_cue } else { at });
         self.queue.started();
         self.clear_staged();
         self.resume_at = None;
@@ -760,8 +772,10 @@ impl App {
         // A song running into the next crossfades (so does Next, when that's switched
         // on); going back or picking a song cuts over. A jam's guest starts the next
         // song where the host is in it, a little past its start.
-        self.audio.send(if self.handoff && (from.is_zero() || self.jam.guest()) { AudioCmd::Handoff } else { AudioCmd::Stop });
+        let allow_handoff = allow_crossfade_handoff(self.handoff, at.is_zero(), linked.is_some() || resumed.is_some(), self.jam.guest());
+        self.audio.send(if allow_handoff { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.audio.send(AudioCmd::Warm);
+        self.sync_next_mix();
         self.buffering = true;
         self.seek_drag = None;
         // A carried song version goes with its music video, which plays if the song won't.
@@ -947,9 +961,54 @@ impl App {
         self.queue.gapless_next(repeat_one, &self.hidden_tracks)
     }
 
+    pub(super) fn manual_mix_for(&self, from_id: &str, to_id: &str) -> Option<crate::audio::automix::ManualMix> {
+        self.manual_mixes.get(&crate::audio::automix::pair_key(from_id, to_id)).copied().map(crate::audio::automix::ManualMix::clamped)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn set_manual_mix(&mut self, from_id: &str, to_id: &str, mix: Option<crate::audio::automix::ManualMix>) {
+        let key = crate::audio::automix::pair_key(from_id, to_id);
+        match mix {
+            Some(m) => {
+                self.manual_mixes.insert(key, m.clamped());
+            }
+            None => {
+                self.manual_mixes.remove(&key);
+            }
+        }
+        self.sync_next_mix();
+    }
+
+    fn upcoming_mix_state(&self) -> Option<(String, String, Option<crate::audio::NextMixSpec>)> {
+        if self.jam.guest() || self.ab_stretch().is_some() {
+            return None;
+        }
+        let from_id = self.current_id()?.to_owned();
+        let to_id = self.gapless_next(self.repeats_one())?.id.clone();
+        let spec = self.manual_mix_for(&from_id, &to_id).map(crate::audio::automix::ManualMix::to_spec);
+        Some((from_id, to_id, spec))
+    }
+
+    /// Push any per-pair `NextMixSpec` to the audio engine whenever the current/next pair or rule changes.
+    pub(super) fn sync_next_mix(&mut self) {
+        let next = self.upcoming_mix_state();
+        if next == self.synced_next_mix {
+            return;
+        }
+        let spec = next.as_ref().and_then(|(_, _, s)| *s);
+        if spec.is_some() {
+            self.clear_staged();
+        }
+        self.synced_next_mix = next;
+        self.audio.set_next_mix(spec);
+    }
+
     /// Stage the next track's decoder ahead of the current song's end for gapless handoff.
     pub(super) fn stage_next(&mut self, after: u64) {
         if after != self.generation || !self.gapless || self.crossfade || self.jam.guest() || !self.audio.status.started(after) {
+            return;
+        }
+        if self.upcoming_mix_state().is_some_and(|(_, _, s)| s.is_some()) {
             return;
         }
         // A-B repeat goes back before the end: no next song to fetch on every pass.
@@ -1283,13 +1342,16 @@ impl App {
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Skip);
         }
+        let prev_id = self.current_id().map(str::to_owned);
         if !self.advance_skipping_hidden() {
             return;
         }
         let ending = self.handoff;
+        let old_from = std::mem::replace(&mut self.transition_from, prev_id);
         self.handoff = ending || self.crossfade_skips;
         self.play_current();
         self.handoff = ending;
+        self.transition_from = old_from;
     }
 
     pub(super) fn skip_disliked(&mut self) {
@@ -1579,5 +1641,14 @@ mod tests {
         assert!(has_stand_in(true, false));
         // Already playing the listed upload: nothing to restart.
         assert!(!has_stand_in(false, false));
+    }
+
+    #[test]
+    fn manual_cue_in_keeps_crossfade_handoff_enabled() {
+        assert!(super::allow_crossfade_handoff(true, true, false, false));
+        assert!(!super::allow_crossfade_handoff(true, true, true, false));
+        assert!(!super::allow_crossfade_handoff(true, false, false, false));
+        assert!(super::allow_crossfade_handoff(true, false, true, true));
+        assert!(!super::allow_crossfade_handoff(false, true, false, false));
     }
 }

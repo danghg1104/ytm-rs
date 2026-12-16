@@ -69,7 +69,10 @@ impl App {
                 AudioEvent::Ending { generation } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) => {
                     self.handoff = true;
                     if self.repeats_one() {
+                        let prev = self.transition_from.take();
+                        self.transition_from = self.current_id().map(str::to_owned);
                         self.play_current();
+                        self.transition_from = prev;
                     } else {
                         self.next();
                     }

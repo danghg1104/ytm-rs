@@ -992,6 +992,12 @@ pub struct App {
     reverb_room: crate::audio::reverb::RoomSize,
     /// The next song starts because this one is ending: crossfade into it.
     handoff: bool,
+    /// Per-pair custom DJ mix settings (`from_id->to_id`), saved on disk.
+    manual_mixes: std::collections::HashMap<String, crate::audio::automix::ManualMix>,
+    /// Outgoing track ID held across `next()` / `Ending` so `start_current` can apply manual cue-in.
+    transition_from: Option<String>,
+    /// Last `(from_id, to_id, spec)` pushed to the audio thread via `SetNextMix`.
+    synced_next_mix: Option<(String, String, Option<crate::audio::NextMixSpec>)>,
     /// The sleep timer, when it's set (not saved).
     sleep: Option<Sleep>,
     /// SponsorBlock segments for a video, and when one was last skipped.
@@ -1674,6 +1680,9 @@ impl App {
             crossfade_skips: get("crossfade_skips").is_some_and(|v| v == "1"),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
+            manual_mixes: get("manual_mixes").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            transition_from: None,
+            synced_next_mix: None,
             eq_on: get("eq").is_some_and(|v| v == "1"),
             eq_gains: get("eq_gains").and_then(|v| parse_gains(&v)).unwrap_or_default(),
             eq_no_clip: get("eq_no_clip").is_none_or(|v| v == "1"),
@@ -2532,6 +2541,7 @@ impl eframe::App for App {
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();
+        self.sync_next_mix();
         // A sorted playlist that loads again in a while, for its new order.
         if let Some(t) = self.sorting.values().filter_map(lists::SortWait::due).reduce(f64::min) {
             ctx.request_repaint_after(Duration::from_secs_f64((t - now).max(0.0)));
@@ -3491,6 +3501,7 @@ impl App {
             self.note_where_left();
             storage.set_string("resume_points", serde_json::to_string(&self.resume).unwrap_or_default());
             storage.set_string("playlist_left_at", serde_json::to_string(&self.left_lists).unwrap_or_default());
+            storage.set_string("manual_mixes", serde_json::to_string(&self.manual_mixes).unwrap_or_default());
         }
         for (k, v) in self.imported.iter().flatten() {
             storage.set_string(k, v.clone());

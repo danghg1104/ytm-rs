@@ -70,6 +70,7 @@ settings-crossfade-style-desc = Trộn đều tuyến tính, vào/ra mượt mà
 settings-crossfade-linear = Tuyến tính
 settings-crossfade-smooth = Mượt mà
 settings-crossfade-bass-swap = Đổi dải bass
+settings-crossfade-filter-sweep = Quét Filter (DJ)
 settings-crossfade-automix = AutoMix (DJ)
 settings-crossfade-when-skipping = Crossfade khi bỏ qua
 settings-crossfade-when-skipping-desc = Cũng mờ dần sang bài hát tiếp theo khi bạn bỏ qua bài hát tiếp theo. Quay lại hoặc chọn bài vẫn chuyển ngay.

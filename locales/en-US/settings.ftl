@@ -79,6 +79,7 @@ settings-crossfade-style-desc = Blend at a steady rate, ease into and out of the
 settings-crossfade-linear = Linear
 settings-crossfade-smooth = Smooth
 settings-crossfade-bass-swap = Bass swap
+settings-crossfade-filter-sweep = Filter sweep
 settings-crossfade-automix = AutoMix (DJ)
 settings-crossfade-when-skipping = Crossfade when skipping
 settings-crossfade-when-skipping-desc = Also fade into the next song when you skip ahead. Going back or picking a song still switches right away.
