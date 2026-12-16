@@ -415,10 +415,11 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         if split_header {
             return;
         }
-        let max_by_switch = if switch { (ui.cursor().right() - (header.center().x + 92.0)).max(0.0) } else { f32::INFINITY };
+        let switch_half = if cfg!(target_os = "android") { 66.0 } else { 92.0 };
+        let max_by_switch = if switch { (ui.cursor().right() - (header.center().x + switch_half)).max(0.0) } else { f32::INFINITY };
         let avail = (ui.available_width() - 12.0).max(0.0).min(max_by_switch);
         // Just the ⋯ menu until the pointer comes near it on desktop (always visible on Android touch);
-        // then Lyrics, Up next and full screen slide out to its left, staying while focused.
+        // then tabs slide out to its left cleanly.
         let near = Rect::from_min_max(pos2(ui.cursor().right() - full_w - 48.0, header.top()), pos2(menu_right + 24.0, header.bottom() + 24.0));
         let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| near.contains(p));
         let want = header_extras_wanted(hovered, focused, cfg!(target_os = "android"));
@@ -427,7 +428,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
             ui.ctx().data_mut(|d| d.insert_temp(id, (full_w, false)));
             return;
         }
-        ui.add_space(8.0);
+        ui.add_space(if cfg!(target_os = "android") { 6.0 } else { 8.0 });
         let (w, f) = header_extras(app, ui, full_w, Some(avail), t, t, false, no_lyrics, video_mode);
         ui.ctx().data_mut(|d| d.insert_temp(id, (w, f)));
     });
@@ -505,7 +506,11 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, max_w: Option<f32>, t:
     let slot_w = (full_w * t).min(max_w.unwrap_or(f32::INFINITY));
     let (slot, _) = ui.allocate_exact_size(vec2(slot_w, h), Sense::hover());
     let overflow = max_w.is_some_and(|m| full_w > m + 1.0 && m > 0.0);
+    let mobile_icons = cfg!(target_os = "android") && !compact;
     let draw_fs = |app: &mut App, ui: &mut Ui| -> bool {
+        if mobile_icons {
+            return false;
+        }
         let (g, name) = if app.fullscreen { (icon::SHRINK, crate::tr!("player-exit-full-screen")) } else { (icon::EXPAND, crate::tr!("player-full-screen")) };
         let fs_btn = if compact { super::titlebar::notch_button(ui, g, 15.0, name, false) } else { icon_button(ui, g, 18.0, name, false) };
         if fs_btn.clicked() {
@@ -513,6 +518,21 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, max_w: Option<f32>, t:
             app.set_fullscreen(ui.ctx(), fs);
         }
         fs_btn.has_focus()
+    };
+    let icon_tab = |ui: &mut Ui, glyph: char, label: &str, selected: bool, disabled: bool| -> egui::Response {
+        let look = crate::preset::get(crate::preset::DEFAULT_ID);
+        let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 28.0), Sense::click());
+        let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() && !disabled, 0.15);
+        let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected && !disabled, 0.2);
+        let radius = (look.chrome.radius * 0.5).clamp(6.0, 14.0);
+        let off_fill = Color32::from_white_alpha(((0.09 + 0.06 * h) * 255.0) as u8);
+        ui.painter().rect_filled(rect, radius, theme::lerp_color(off_fill, theme::TEXT, s));
+        widgets::focus_ring(ui, &resp, rect, radius);
+        let fg = theme::lerp_color(theme::TEXT, Color32::from_gray(15), s);
+        let fg = if disabled { fg.gamma_multiply(0.45) } else { fg };
+        widgets::icon_at(ui, rect.center(), glyph, 15.0, fg);
+        resp
     };
     let draw_tabs = |app: &mut App, ui: &mut Ui, ltr: bool| -> bool {
         let chip = |ui: &mut Ui, label: &str, on: bool| if compact { super::titlebar::notch_chip(ui, label, on) } else { widgets::default_chip(ui, label, on) };
@@ -530,10 +550,16 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, max_w: Option<f32>, t:
                     let lyr = ui.scope(|ui| {
                         if no_lyrics {
                             ui.disable();
-                            ui.multiply_opacity(0.45);
+                            if !mobile_icons {
+                                ui.multiply_opacity(0.45);
+                            }
                         }
-                        chip(ui, crate::tr!("settings-lyrics"), app.np_tab == NpTab::Lyrics && !no_lyrics)
-                            .on_disabled_hover_text(if video_mode { crate::tr!("player-video-lyrics") } else { crate::tr!("player-no-lyrics") })
+                        if mobile_icons {
+                            icon_tab(ui, icon::MIC_VOCAL, crate::tr!("settings-lyrics"), app.np_tab == NpTab::Lyrics && !no_lyrics, no_lyrics)
+                        } else {
+                            chip(ui, crate::tr!("settings-lyrics"), app.np_tab == NpTab::Lyrics && !no_lyrics)
+                        }
+                        .on_disabled_hover_text(if video_mode { crate::tr!("player-video-lyrics") } else { crate::tr!("player-no-lyrics") })
                     });
                     if lyr.inner.clicked() {
                         app.np_tab = if app.np_tab == NpTab::Lyrics { NpTab::Art } else { NpTab::Lyrics };
@@ -541,18 +567,22 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, max_w: Option<f32>, t:
                     focused |= lyr.inner.has_focus();
                 }
                 _ => {
-                    let label = match tab {
+                    let (label, glyph) = match tab {
                         NpTab::Comments => {
                             if !app.show_comments {
                                 continue;
                             }
-                            crate::tr!("player-comments")
+                            (crate::tr!("player-comments"), icon::USERS)
                         }
-                        NpTab::Related => crate::tr!("player-related"),
-                        NpTab::UpNext => crate::tr!("ui-up-next"),
+                        NpTab::Related => (crate::tr!("player-related"), icon::RADIO),
+                        NpTab::UpNext => (crate::tr!("ui-up-next"), icon::LIST_MUSIC),
                         NpTab::Lyrics | NpTab::Art => unreachable!(),
                     };
-                    let r = chip(ui, label, app.np_tab == tab);
+                    let r = if mobile_icons {
+                        icon_tab(ui, glyph, label, app.np_tab == tab, false)
+                    } else {
+                        chip(ui, label, app.np_tab == tab)
+                    };
                     if r.clicked() {
                         app.np_tab = if app.np_tab == tab { NpTab::Art } else { tab };
                     }
@@ -576,12 +606,14 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, max_w: Option<f32>, t:
             .show(&mut eui, |ui| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_min_height(h);
-                    if compact {
+                    if compact || mobile_icons {
                         ui.spacing_mut().item_spacing.x = 4.0;
                     }
                     focused |= draw_tabs(app, ui, true);
-                    ui.add_space(if compact { 2.0 } else { 8.0 });
-                    focused |= draw_fs(app, ui);
+                    if !mobile_icons {
+                        ui.add_space(if compact { 2.0 } else { 8.0 });
+                        focused |= draw_fs(app, ui);
+                    }
                     measured = ui.min_rect().width();
                 });
             });
@@ -595,11 +627,13 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, max_w: Option<f32>, t:
     eui.set_clip_rect(slot.intersect(ui.clip_rect()));
     eui.multiply_opacity(alpha);
     let ui = &mut eui;
-    if compact {
+    if compact || mobile_icons {
         ui.spacing_mut().item_spacing.x = 4.0;
     }
     let mut focused = draw_fs(app, ui);
-    ui.add_space(if compact { 2.0 } else { 8.0 });
+    if !mobile_icons {
+        ui.add_space(if compact { 2.0 } else { 8.0 });
+    }
     focused |= draw_tabs(app, ui, false);
     (ui.min_rect().width(), focused)
 }
@@ -944,7 +978,8 @@ fn fullscreen_progress(app: &mut App, ui: &mut Ui, screen: Rect, px: f32) {
 
 /// Header and content rects inside `area`, shared by `behind_panel` and `body`.
 fn split_np_header(width: f32, has_switch: bool, notch: bool) -> bool {
-    !notch && has_switch && width < 620.0
+    let min_w = if cfg!(target_os = "android") { 430.0 } else { 620.0 };
+    !notch && has_switch && width < min_w
 }
 
 fn np_rects(area: Rect, fullscreen: bool, split_header: bool) -> (Rect, Rect) {
@@ -1603,15 +1638,19 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
 fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
     let look = app.look().now_playing.switch;
     // In the bottom corner, in some themes, rather than in the middle of the header.
-    let corner_x = if look.at_right { ui.max_rect().right() - 170.0 } else { ui.max_rect().left() };
-    let header = if look.at_corner { Rect::from_min_size(pos2(corner_x, ui.max_rect().bottom() - header.height()), vec2(170.0, header.height())) } else { header };
+    let mobile_compact = cfg!(target_os = "android");
+    let switch_w = if mobile_compact { 126.0 } else { 170.0 };
+    let corner_x = if look.at_right { ui.max_rect().right() - switch_w } else { ui.max_rect().left() };
+    let header = if look.at_corner { Rect::from_min_size(pos2(corner_x, ui.max_rect().bottom() - header.height()), vec2(switch_w, header.height())) } else { header };
     let header = header.translate(vec2(0.0, look.y_offset_full.filter(|_| app.fullscreen).unwrap_or(0.0)));
-    let rect = Rect::from_center_size(header.center(), vec2(170.0, header.height()));
+    let rect = Rect::from_center_size(header.center(), vec2(switch_w, header.height()));
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    row.spacing_mut().item_spacing.x = 6.0;
+    row.spacing_mut().item_spacing.x = if mobile_compact { 4.0 } else { 6.0 };
     if look.back.is_some() || look.stroke > 0.0 {
-        let back = Rect::from_center_size(header.center(), vec2(150.0, 42.0));
-        let radius = look.radius.unwrap_or(21.0);
+        let back_w = if mobile_compact { 116.0 } else { 150.0 };
+        let back_h = if mobile_compact { 34.0 } else { 42.0 };
+        let back = Rect::from_center_size(header.center(), vec2(back_w, back_h));
+        let radius = look.radius.unwrap_or(back_h * 0.5);
         if let Some(g) = app.look().app.glass.switch {
             crate::shader::frost(ui.painter(), back, crate::shader::Frost { look: g, radius, opacity: 1.0, fade: 0.0 });
         }
@@ -1626,22 +1665,33 @@ fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
     }
     let picked = app.video_picked();
     if let Some(a) = look.selected {
-        let cell = Rect::from_center_size(header.center() + vec2(if picked { 34.0 } else { -36.0 }, 0.0), vec2(68.0, 34.0));
-        ui.painter().rect_filled(cell, look.radius.unwrap_or(17.0), theme::with_alpha(Color32::WHITE, a));
+        let (dx, cw, ch) = if mobile_compact { (28.0, 54.0, 28.0) } else { (35.0, 68.0, 34.0) };
+        let off_x = if picked { dx } else { -dx };
+        let cell = Rect::from_center_size(header.center() + vec2(off_x, 0.0), vec2(cw, ch));
+        ui.painter().rect_filled(cell, look.radius.unwrap_or(ch * 0.5), theme::with_alpha(Color32::WHITE, a));
     }
-    let (song, video) = if look.plain {
-        // Plain words in the same places as the selected fill above.
+    let (song, video) = if look.plain || mobile_compact {
+        let (dx, cw, ch) = if mobile_compact { (28.0, 54.0, 28.0) } else { (35.0, 68.0, 34.0) };
+        let font_sz = if mobile_compact { 12.0 } else { 13.5 };
         let word = |ui: &mut Ui, label: &str, x: f32, on: bool| {
-            let r = Rect::from_center_size(header.center() + vec2(x, 0.0), vec2(68.0, 34.0));
+            let r = Rect::from_center_size(header.center() + vec2(x, 0.0), vec2(cw, ch));
             let resp = named(ui.interact(r, ui.scope_id().with(("av", label)), Sense::click()), label).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let c = if on || resp.hovered() { Color32::WHITE } else { theme::text_dim() };
-            if !super::vector::paint(ui, &label.to_lowercase(), r.center(), 18.0, c) {
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, theme::semibold(13.5), c);
+            if !look.plain {
+                let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), on, 0.18);
+                let fill = theme::lerp_color(Color32::from_white_alpha(24), theme::TEXT, s);
+                ui.painter().rect_filled(r, look.radius.unwrap_or(ch * 0.5), fill);
+                let fg = theme::lerp_color(theme::TEXT, Color32::from_gray(15), s);
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, theme::semibold(font_sz), fg);
+            } else {
+                let c = if on || resp.hovered() { Color32::WHITE } else { theme::text_dim() };
+                if !super::vector::paint(ui, &label.to_lowercase(), r.center(), 18.0, c) {
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, theme::semibold(font_sz), c);
+                }
             }
-            widgets::focus_ring(ui, &resp, r, look.radius.unwrap_or(17.0));
+            widgets::focus_ring(ui, &resp, r, look.radius.unwrap_or(ch * 0.5));
             resp.clicked()
         };
-        (word(ui, crate::tr!("ui-song"), -36.0, !picked), word(ui, crate::tr!("ui-video"), 34.0, picked))
+        (word(ui, crate::tr!("ui-song"), -dx, !picked), word(ui, crate::tr!("ui-video"), dx, picked))
     } else {
         (widgets::chip(&mut row, crate::tr!("ui-song"), !picked).clicked(), widgets::chip(&mut row, crate::tr!("ui-video"), picked).clicked())
     };
@@ -2278,12 +2328,20 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
     if let Some(lyrics) = chosen {
         let panel = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 4.0));
         let panel = if cfg!(target_os = "android") || !app.fullscreen {
-            let bar = Rect::from_min_max(panel.min, pos2(panel.right(), (panel.top() + 34.0).min(panel.bottom())));
-            let rest = Rect::from_min_max(pos2(panel.left(), bar.bottom()), panel.max);
+            let bar = Rect::from_min_max(panel.min, pos2(panel.right(), (panel.top() + 26.0).min(panel.bottom())));
+            let rest = Rect::from_min_max(pos2(panel.left(), bar.bottom() + 2.0), panel.max);
             let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            let lang = crate::i18n::lyrics_name(&app.lyric_prefs.target);
-            let label = crate::tr!("player-bilingual", language = lang.as_ref());
-            if widgets::default_chip(&mut bui, &label, app.show_trans).clicked() {
+            let code = app.lyric_prefs.target.split('-').next().unwrap_or(&app.lyric_prefs.target).to_ascii_uppercase();
+            let label = crate::tr!("player-bilingual", language = code.as_str());
+            let galley = bui.painter().layout_no_wrap(label.clone(), theme::semibold(11.5), Color32::PLACEHOLDER);
+            let (crect, resp) = bui.allocate_exact_size(vec2(galley.size().x + 16.0, 22.0), Sense::click());
+            let resp = named(resp, &label).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let s = theme::anim_bool(bui.ctx(), resp.id.with("s"), app.show_trans, 0.16);
+            let fill = theme::lerp_color(Color32::from_white_alpha(20), theme::TEXT, s);
+            let fg = theme::lerp_color(theme::TEXT, Color32::from_gray(15), s);
+            bui.painter().rect_filled(crect, 11.0, fill);
+            bui.painter().galley(crect.center() - galley.size() * 0.5, galley, fg);
+            if resp.clicked() {
                 app.show_trans = !app.show_trans;
                 app.lyric_view.reset();
             }
@@ -2640,6 +2698,17 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
             if app.shown_video().is_some() {
                 quality_rows(app, ui);
                 menu_divider(ui);
+            }
+            if cfg!(target_os = "android") {
+                let (fg, fname) = if app.fullscreen {
+                    (icon::SHRINK, crate::tr!("player-exit-full-screen"))
+                } else {
+                    (icon::EXPAND, crate::tr!("player-full-screen"))
+                };
+                if widgets::menu_action(ui, Some(fg), fname) {
+                    let fs = !app.fullscreen;
+                    app.set_fullscreen(ui.ctx(), fs);
+                }
             }
             // Not in a jam: pausing would pause everyone in it.
             if !app.jam.active() {
