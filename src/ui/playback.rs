@@ -1002,7 +1002,7 @@ impl App {
             return;
         }
         let spec = next.as_ref().and_then(|(_, _, s)| *s);
-        if spec.is_some() {
+        if !self.crossfade && spec.is_some() {
             self.clear_staged();
         }
         self.synced_next_mix = next;

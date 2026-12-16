@@ -1098,6 +1098,7 @@ struct Fading {
 struct StagedCrossfade {
     generation: u64,
     shared: Arc<Shared>,
+    fallback_duration_ms: u64,
 }
 
 /// A song queued right behind the playing one in `player` for gapless handoff.
@@ -2441,6 +2442,7 @@ fn run(
                         let in_grid = hmix.and_then(|m| m.beat);
                         let aligned_ms = if style == CrossfadeStyle::AutoMix {
                             automix::phase_align_offset_ms(out_grid, out_mix_start_ms, in_grid, base_ms, 1200)
+                                .min(avail.as_millis() as u32)
                         } else {
                             base_ms
                         };
@@ -2577,7 +2579,7 @@ fn run(
                 };
                 if wants_crossfade {
                     drop(next_tempo);
-                    staged_mix_deck = Some(StagedCrossfade { generation, shared: s });
+                    staged_mix_deck = Some(StagedCrossfade { generation, shared: s, fallback_duration_ms });
                     log::debug!("audio: pre-staged dual-deck crossfade generation {generation} behind {after}");
                 } else {
                     let gain = norm_gain(&status, Some(&s));
@@ -3179,6 +3181,9 @@ fn run(
                         let outro = known.is_some_and(|t| t.outro(end.saturating_sub(pos)));
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
                         fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), Some(left))), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32, tail_vocal, tail_energy });
+                        if staged.shared.duration_ms == 0 && staged.fallback_duration_ms > 0 {
+                            status.duration_ms.store(staged.fallback_duration_ms, Ordering::Relaxed);
+                        }
                         current = 0;
                         prepared_seek = Prepared::default();
                         let _ = tx.send(AudioCmd::Start { generation: staged.generation, decoder, shared: staged.shared, at: Duration::ZERO });
@@ -3234,8 +3239,8 @@ fn run(
                 }
             }
             // Paused just before the end, the song's over only once it's played again:
-            // the next one mustn't start playing.
-            if player.empty() && !status.hushed.load(Ordering::Relaxed) {
+            // the next one mustn't start playing. Ignore when `current == 0` (already handed off).
+            if current != 0 && player.empty() && !status.hushed.load(Ordering::Relaxed) {
                 clear_queued(&mut queued, &mut staged_mix_deck, &mut prepare_sent, true);
                 // A failed download ends the decoder early: that's not the song ending.
                 let event = match shared.as_ref().and_then(|s| s.failure()) {
