@@ -6370,7 +6370,7 @@ mod collection_duration_tests {
 
 #[cfg(test)]
 mod song_grid_tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     use egui::{Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 

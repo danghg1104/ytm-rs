@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
-use souvlaki::{LoopStatus, MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
+use souvlaki::{LoopStatus, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
+pub use souvlaki::MediaControlEvent;
 
 use crate::ui::Repeat;
 
@@ -437,6 +438,10 @@ pub fn share_lyric_card(
     _accent: egui::Color32,
 ) -> bool {
     false
+}
+
+pub fn ime_bottom_dp(_pixels_per_point: f32) -> f32 {
+    0.0
 }
 
 #[cfg(test)]

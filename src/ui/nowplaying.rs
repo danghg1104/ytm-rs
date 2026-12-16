@@ -3120,7 +3120,7 @@ fn mix_cover_frames(center: Pos2, side: f32, p: f32) -> (MixCardFrame, MixCardFr
 
 #[cfg(test)]
 mod tests {
-    use super::{is_portrait, lyrics_panel_wanted, overwrite};
+    use super::{header_extras_wanted, is_portrait, lyrics_panel_wanted, narrow_submenu, overwrite};
     use egui::{Vec2, vec2};
 
     /// Now playing's content in a window of `w`×`h` points: its padding, header and the

@@ -1925,7 +1925,8 @@ mod tests {
     #[test]
     fn smart_reorder_upcoming_preserves_current_and_allows_undo() {
         let t = |id: &str, dur: u32| Track { id: id.into(), title: id.into(), duration: Some(dur), ..Default::default() };
-        let mut q = Queue { entries: vec![t("cur", 200), t("bad", 280), t("good", 200)].into_iter().map(Entry::from).collect(), index: Some(0), ..Default::default() };
+        let mut q = Queue::new(Repeat::Off);
+        assert!(q.replace(vec![t("cur", 200), t("bad", 280), t("good", 200)], 0, None));
         let mut cache = std::collections::HashMap::new();
         cache.insert("cur".into(), crate::audio::automix::TrackAnalysis { bpm: Some(124.0), key: Some(crate::audio::automix::CamelotKey { number: 8, minor: true }), energy: 0.5, ..Default::default() });
         cache.insert("good".into(), crate::audio::automix::TrackAnalysis { bpm: Some(125.0), key: Some(crate::audio::automix::CamelotKey { number: 9, minor: true }), energy: 0.52, ..Default::default() });

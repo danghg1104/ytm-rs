@@ -772,7 +772,7 @@ pub fn evaluate_transition(from: Option<&TrackAnalysis>, to: Option<&TrackAnalys
             let candidates = [b / a, b / (a * 2.0), (b * 2.0) / a];
             let pct = candidates
                 .into_iter()
-                .map(|r| ((r - 1.0).abs() * 100.0))
+                .map(|r| (r - 1.0).abs() * 100.0)
                 .fold(f32::INFINITY, f32::min);
             Some(pct)
         }
