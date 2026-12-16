@@ -284,9 +284,10 @@ impl App {
             }
             Resp::VideoStream { video_id, max_height, stream } => {
                 // Not one asked for before the quality changed.
+                let want_height = self.effective_video_quality();
                 if let Some((id, player)) = &mut self.video
                     && *id == video_id
-                    && max_height == self.effective_video_quality()
+                    && max_height == want_height
                 {
                     let none = stream.is_none();
                     *player = stream.map(|s| crate::video::Player::start(s, self.backend.http(), self.audio.status.clone()));

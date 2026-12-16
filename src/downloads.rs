@@ -528,7 +528,7 @@ pub fn export_all() -> usize {
         if n > 0 {
             crate::media::export_all_audio(&files);
         }
-        return n;
+        n
     }
     #[cfg(not(target_os = "android"))]
     0

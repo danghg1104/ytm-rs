@@ -1208,12 +1208,12 @@ fn draw_qr(ui: &mut Ui, qr: &crate::qr::Qr, box_px: f32) {
     let cell = (box_px / total as f32).floor().max(2.0);
     let side = cell * total as f32;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
-    ui.painter().rect_filled(rect, 10.0, Color32::WHITE);
+    ui.painter().rect_filled(rect, 10.0, egui::Color32::WHITE);
     for r in 0..qr.size {
         for c in 0..qr.size {
             if qr.get(r, c) {
                 let min = rect.min + egui::vec2((c + quiet) as f32 * cell, (r + quiet) as f32 * cell);
-                ui.painter().rect_filled(egui::Rect::from_min_size(min, egui::vec2(cell, cell)), 0.0, Color32::from_gray(18));
+                ui.painter().rect_filled(egui::Rect::from_min_size(min, egui::vec2(cell, cell)), 0.0, egui::Color32::from_gray(18));
             }
         }
     }

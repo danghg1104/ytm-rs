@@ -2449,7 +2449,9 @@ fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyric
             } else {
                 ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).sense(Sense::CLICK))
             };
-            copied = karaoke::copy_menu(&resp, lyrics, i).or(copied);
+            if let Some(c) = karaoke::copy_menu(&resp, lyrics, i) {
+                copied = Some(c);
+            }
             ui.add_space(size * 0.25);
         }
         if let Some(c) = &lyrics.unison {
@@ -2554,7 +2556,7 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
     widgets::menu_popup(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         // Kept short: the song's first actions as icons, the lyrics sources behind one row.
         widgets::menu_body(ui, 256.0);
-        let menu_items = |ui: &mut Ui| {
+        let mut menu_items = |ui: &mut Ui| {
             heard_action_icons(app, ui, track);
             menu_divider(ui);
             if lyrics {
@@ -2645,7 +2647,7 @@ fn eq_row(app: &mut App, ui: &mut Ui) {
         }
         for (name, gains) in &eq::PRESETS {
             let active = app.eq_on && current_name == Some(*name);
-            if widgets::menu_choice(ui, super::pages::eq_preset_label(name), active) {
+            if widgets::menu_choice(ui, super::pages::eq_preset_label(*name), active) {
                 pick = Some(Some(*gains));
             }
         }

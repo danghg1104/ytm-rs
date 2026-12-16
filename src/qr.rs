@@ -40,9 +40,8 @@ impl Qr {
             }
             codewords.push(val);
         }
-        for (i, pad) in [0xECu8, 0x11].into_iter().cycle().enumerate() {
+        for pad in [0xECu8, 0x11].into_iter().cycle() {
             if codewords.len() >= data_cw {
-                let _ = i;
                 break;
             }
             codewords.push(pad);
@@ -113,15 +112,15 @@ fn gf_mul(a: u8, b: u8, exp: &[u8; 256], log: &[u8; 256]) -> u8 {
 
 fn rs_remainder(data: &[u8], ec_len: usize) -> Vec<u8> {
     let (exp, log) = gf_tables();
-    let mut gen = vec![1u8];
+    let mut poly = vec![1u8];
     for i in 0..ec_len {
         let root = exp[i];
-        let mut next = vec![0u8; gen.len() + 1];
-        for (j, &c) in gen.iter().enumerate() {
+        let mut next = vec![0u8; poly.len() + 1];
+        for (j, &c) in poly.iter().enumerate() {
             next[j] ^= c;
             next[j + 1] ^= gf_mul(c, root, &exp, &log);
         }
-        gen = next;
+        poly = next;
     }
     let mut rem = vec![0u8; ec_len];
     for &b in data {
@@ -129,7 +128,7 @@ fn rs_remainder(data: &[u8], ec_len: usize) -> Vec<u8> {
         rem.copy_within(1.., 0);
         rem[ec_len - 1] = 0;
         if factor != 0 {
-            for (r, &g) in rem.iter_mut().zip(gen.iter().skip(1)) {
+            for (r, &g) in rem.iter_mut().zip(poly.iter().skip(1)) {
                 *r ^= gf_mul(g, factor, &exp, &log);
             }
         }

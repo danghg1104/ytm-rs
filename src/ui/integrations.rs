@@ -241,17 +241,22 @@ impl App {
                 Err(e) => self.toast(crate::tr!("backend-error", operation = "ListenBrainz", error = e.to_string())),
             }
         }
+        let (lastfm, listenbrainz) = (self.lastfm_user.is_some(), self.listenbrainz_user.is_some());
         // A song's music video picked on its switch is still that song.
         let Some(t) = self.heard_song().filter(|_| self.playing() && !self.buffering) else { return };
         let pos = self.audio.status.position();
         let dur = Duration::from_millis(self.audio.status.duration_ms.load(Ordering::Relaxed));
-        if self.local_stats_gen != Some(self.generation) && pos >= Duration::from_secs(20).min(if dur.is_zero() { Duration::from_secs(20) } else { dur / 2 }) {
-            self.local_stats_gen = Some(self.generation);
-            crate::local_stats::record_play(t);
-        }
-        let (lastfm, listenbrainz) = (self.lastfm_user.is_some(), self.listenbrainz_user.is_some());
+        let record_local = self.local_stats_gen != Some(self.generation)
+            && pos >= Duration::from_secs(20).min(if dur.is_zero() { Duration::from_secs(20) } else { dur / 2 });
         if !lastfm && !listenbrainz {
+            if record_local {
+                crate::local_stats::record_play(t);
+                self.local_stats_gen = Some(self.generation);
+            }
             return;
+        }
+        if record_local {
+            crate::local_stats::record_play(t);
         }
         let now = crate::unix_secs() as i64;
         let play = crate::lastfm::Scrobble {
@@ -263,6 +268,9 @@ impl App {
             timestamp: now - (pos.as_secs_f64() / self.audio.status.speed() as f64) as i64,
         };
         if play.artist.is_empty() {
+            if record_local {
+                self.local_stats_gen = Some(self.generation);
+            }
             return;
         }
         let listen = crate::listenbrainz::Listen {
@@ -273,6 +281,9 @@ impl App {
             timestamp: play.timestamp,
             video_id: t.id.clone(),
         };
+        if record_local {
+            self.local_stats_gen = Some(self.generation);
+        }
         let http = self.backend.http();
         let due = dur >= Duration::from_secs(30) && pos >= (dur / 2).min(Duration::from_secs(240));
         if self.scrobble.is_none_or(|(g, _)| g != self.generation) {

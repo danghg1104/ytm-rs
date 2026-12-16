@@ -4,6 +4,9 @@ name: Tests
 # (macOS runs the tests in the release job, before a release is published.)
 # Not for changes only to the README and its screenshots, which the code doesn't use.
 on:
+  push:
+    branches: ["main"]
+    paths-ignore: [README.md, docs/readme/**]
   pull_request:
     paths-ignore: [README.md, docs/readme/**]
   workflow_dispatch:
@@ -18,6 +21,7 @@ concurrency:
 
 jobs:
   labeler:
+    if: github.event_name == 'pull_request'
     name: Area label coverage
     runs-on: ubuntu-latest
     steps:

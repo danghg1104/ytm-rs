@@ -4,7 +4,7 @@
 //! It records for up to 12 s and asks at 4, 8 and 12 (each time about all it has heard),
 //! stopping at the first answer, as Shazam's own apps do.
 
-mod capture;
+pub(crate) mod capture;
 mod meter;
 mod shazam;
 mod signature;
