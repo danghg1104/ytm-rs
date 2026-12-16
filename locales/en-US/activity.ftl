@@ -51,3 +51,4 @@ status-track-failed = Can't play “{ $title }”: { $reason }
 status-track-from-device = Picked up “{ $title }” from your other device. Press play to carry on.
 status-track-disconnected = Lost the connection while playing “{ $title }”. Press play to continue.
 status-automix-started = AutoMix enabled — matching BPM, phrases & smooth bass transitions
+status-smart-reordered = Queue reordered by BPM, Camelot key & energy

@@ -312,6 +312,8 @@ pub enum Action {
     QueueNext(usize),
     /// Everything in the queue but the song playing goes.
     QueueClear,
+    /// Reorder upcoming tracks in the queue by BPM, Camelot key, and energy curve (Undoable).
+    SmartReorderQueue,
     /// Take back what the toast up now says was done.
     Undo,
     /// A song to come dragged to the gap between songs (see `Queue::move_track`), if the

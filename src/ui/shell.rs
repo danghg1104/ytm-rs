@@ -3306,14 +3306,19 @@ fn mix_queue_row(app: &mut App, ui: &mut Ui, pad: f32) {
         None => crate::tr!("player-mix-next").to_owned(),
     };
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add_space(pad);
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         if widgets::pill(ui, &label, Some(theme::icon::SPARKLES), saved.is_some()).clicked() {
             app.actions.push(Action::OpenMixEditor {
                 from,
                 to,
                 queue_pos: app.queue.index,
             });
+        }
+        let upcoming_count = app.queue.entries.len().saturating_sub(app.queue.index.map_or(0, |i| i + 1));
+        if upcoming_count >= 2 && widgets::pill(ui, crate::tr!("ui-smart-reorder"), Some(theme::icon::SHUFFLE), false).clicked() {
+            app.actions.push(Action::SmartReorderQueue);
         }
     });
 }

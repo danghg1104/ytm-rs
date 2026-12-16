@@ -728,6 +728,31 @@ impl Queue {
         Some(self.left(before))
     }
 
+    /// Smart Reorder upcoming queue entries by cached BPM, Camelot key & energy; returns Undo state.
+    pub fn smart_reorder_upcoming(&mut self, cache: &std::collections::HashMap<String, crate::audio::automix::TrackAnalysis>) -> Option<Saved> {
+        let next_start = self.index.map_or(0, |i| i + 1);
+        if self.entries.len().saturating_sub(next_start) < 2 {
+            return None;
+        }
+        let before = self.save();
+        self.sel.clear();
+        self.mixed.clear();
+        let anchor = self.current().cloned();
+        let upcoming_tracks: Vec<Track> = self.entries[next_start..].iter().map(|e| e.track.clone()).collect();
+        let ordered = crate::audio::automix::order_upcoming_tracks(anchor.as_ref(), &upcoming_tracks, cache);
+
+        let mut pool: std::collections::HashMap<String, std::collections::VecDeque<Entry>> = Default::default();
+        for e in self.entries.drain(next_start..) {
+            pool.entry(e.track.id.clone()).or_default().push_back(e);
+        }
+        for t in ordered {
+            if let Some(entry) = pool.get_mut(&t.id).and_then(|q| q.pop_front()) {
+                self.entries.push(entry);
+            }
+        }
+        Some(self.left(before))
+    }
+
     /// The queue as it was before a change, if nothing has changed it since: `None`
     /// (and nothing changes) otherwise. True when playback was waiting at the end for more
     /// and now has a next song to go on to.
@@ -1895,5 +1920,21 @@ mod tests {
         let q = queue(&["a", "b"], 1, Repeat::All);
         assert_eq!(q.gapless_next(false, &hidden(&[])).map(|t| t.id.as_str()), Some("a"));
         assert!(q.gapless_next(false, &hidden(&["a"])).is_none());
+    }
+
+    #[test]
+    fn smart_reorder_upcoming_preserves_current_and_allows_undo() {
+        let t = |id: &str, dur: u32| Track { id: id.into(), title: id.into(), duration: Some(dur), ..Default::default() };
+        let mut q = Queue { entries: vec![t("cur", 200), t("bad", 280), t("good", 200)].into_iter().map(Entry::from).collect(), index: Some(0), ..Default::default() };
+        let mut cache = std::collections::HashMap::new();
+        cache.insert("cur".into(), crate::audio::automix::TrackAnalysis { bpm: Some(124.0), key: Some(crate::audio::automix::CamelotKey { number: 8, minor: true }), energy: 0.5, ..Default::default() });
+        cache.insert("good".into(), crate::audio::automix::TrackAnalysis { bpm: Some(125.0), key: Some(crate::audio::automix::CamelotKey { number: 9, minor: true }), energy: 0.52, ..Default::default() });
+        cache.insert("bad".into(), crate::audio::automix::TrackAnalysis { bpm: Some(90.0), key: Some(crate::audio::automix::CamelotKey { number: 2, minor: false }), energy: 0.5, ..Default::default() });
+        let saved = q.smart_reorder_upcoming(&cache).expect("reordered");
+        assert_eq!(q.entries[0].track.id, "cur");
+        assert_eq!(q.entries[1].track.id, "good");
+        assert_eq!(q.entries[2].track.id, "bad");
+        q.restore(saved, |_| false);
+        assert_eq!(q.entries[1].track.id, "bad");
     }
 }

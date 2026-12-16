@@ -835,6 +835,38 @@ impl App {
             let in_g = widgets::galley(ui, &in_tag, theme::regular(11.5), accent, half_text);
             ui.painter().galley(pos2((b_art.left() - 8.0 - in_g.size().x).max(card_rect.center().x + 12.0), card_rect.top() + 31.0), in_g, accent);
 
+            // Transition Quality Check pill (BPM %, Camelot Key match, Vocal clash warning).
+            let check = crate::audio::automix::evaluate_transition(self.mix_cache.get(&d.from_id), self.mix_cache.get(&d.to_id));
+            if check.bpm_a.is_some() || check.bpm_b.is_some() || check.key_a.is_some() || check.key_b.is_some() {
+                ui.add_space(8.0);
+                let mut parts = Vec::new();
+                if let (Some(a), Some(b)) = (check.bpm_a, check.bpm_b) {
+                    let pct = check.bpm_diff_pct.unwrap_or(0.0);
+                    parts.push(format!("{a:.0}→{b:.0} BPM ({pct:.1}%)"));
+                } else if let Some(b) = check.bpm_a.or(check.bpm_b) {
+                    parts.push(format!("{b:.0} BPM"));
+                }
+                if let (Some(ka), Some(kb)) = (check.key_a, check.key_b) {
+                    let kh = check.key_compat.unwrap_or(0);
+                    parts.push(format!("{}→{} ({kh}%)", ka.code(), kb.code()));
+                } else if let Some(k) = check.key_a.or(check.key_b) {
+                    parts.push(k.code());
+                }
+                if check.vocal_clash {
+                    parts.push("⚠ Vocal".to_owned());
+                } else {
+                    parts.push(format!("Mix {}%", check.score));
+                }
+                let status_color = if check.vocal_clash || check.score < 60 {
+                    Color32::from_rgb(245, 165, 65)
+                } else if check.score >= 82 {
+                    Color32::from_rgb(100, 220, 145)
+                } else {
+                    theme::text_dim()
+                };
+                ui.label(egui::RichText::new(parts.join(" · ")).font(theme::semibold(11.5)).color(status_color));
+            }
+
             if d.queue_pos.is_some() || d.has_saved {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {

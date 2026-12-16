@@ -1,6 +1,7 @@
 //! DJ-style AutoMix analysis and playlist ordering: beat/BPM & energy estimation,
 //! phrase-aligned crossfade sizing, tempo-match ratios, and energy-smooth ordering.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +33,6 @@ impl CamelotKey {
     }
 
     /// Standard DJ notation (`"8A"`, `"8B"`, `"12A"`, ...).
-    #[allow(dead_code)]
     pub fn code(self) -> String {
         format!("{}{}", self.number.clamp(1, 12), if self.minor { 'A' } else { 'B' })
     }
@@ -47,7 +47,6 @@ impl CamelotKey {
     }
 
     /// Circular distance on the 12-hour Camelot dial (`0..=6`).
-    #[allow(dead_code)]
     pub fn dial_distance(self, other: Self) -> u8 {
         let a = i16::from(self.number.clamp(1, 12));
         let b = i16::from(other.number.clamp(1, 12));
@@ -57,7 +56,6 @@ impl CamelotKey {
 
     /// Harmonic compatibility score (`0..=100`):
     /// Exact (`100`), `±1` adjacent fifth (`90`), relative `A<->B` (`88`), `±2` boost (`65`), clash (`25`).
-    #[allow(dead_code)]
     pub fn compatibility(self, other: Self) -> u8 {
         if self == other {
             return 100;
@@ -675,89 +673,210 @@ pub fn phrase_crossfade_ms(base_ms: u32, out_bpm: Option<f32>, in_bpm: Option<f3
     snapped.map(|ms| ms as u32).unwrap_or(base_ms)
 }
 
-/// Heuristic energy + groove signature when PCM isn't decoded yet.
-fn mix_signature(track: &Track) -> (f32, f32) {
-    // Deterministically infer a gentle flow anchor from metadata so reordered playlists
-    // break up same-artist runs and shape a cohesive BPM/energy arc.
+/// Heuristic energy + groove signature when PCM isn't decoded yet, preferring cached real analysis.
+fn mix_signature(track: &Track, cache: &HashMap<String, TrackAnalysis>) -> (f32, Option<CamelotKey>, f32) {
+    let cached = cache.get(&track.id);
     let dur = track.duration.unwrap_or(210) as f32;
-    let inferred_bpm = match dur {
+    let fallback_bpm = match dur {
         d if d < 165.0 => 126.0,
         d if d < 220.0 => 118.0,
         d if d < 280.0 => 108.0,
         _ => 98.0,
     };
     let hash = track.id.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(u32::from(b)));
-    let energy = 0.28 + ((hash % 45) as f32) / 100.0;
-    (inferred_bpm, energy)
+    let fallback_energy = 0.28 + ((hash % 45) as f32) / 100.0;
+    let bpm = cached.and_then(|c| c.bpm).unwrap_or(fallback_bpm);
+    let key = cached.and_then(|c| c.key);
+    let energy = cached.map(|c| c.energy).filter(|&e| e > 0.0).unwrap_or(fallback_energy);
+    (bpm, key, energy)
 }
 
-/// Reorder playlist tracks for an AutoMix DJ set: avoids clustering same artists/tracks
-/// back-to-back while maintaining smooth BPM & energy flow across transitions.
-pub fn order_playlist_for_mix(tracks: &[Track]) -> Vec<Track> {
+/// Pairwise DJ Transition Quality Check between two tracks (BPM %, Camelot Key, vocal density, phrase overlap).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TransitionCheck {
+    pub bpm_a: Option<f32>,
+    pub bpm_b: Option<f32>,
+    /// Minimal tempo difference percentage after accounting for half/double-time octaves.
+    pub bpm_diff_pct: Option<f32>,
+    pub key_a: Option<CamelotKey>,
+    pub key_b: Option<CamelotKey>,
+    /// Harmonic Camelot compatibility `0..=100`.
+    pub key_compat: Option<u8>,
+    /// Outgoing tail & incoming head both contain dense mid-band vocals.
+    pub vocal_clash: bool,
+    /// Phrase-aligned suggested crossfade duration in ms.
+    pub ideal_ms: u32,
+    /// Overall transition quality score (`0..=100`).
+    pub score: u8,
+}
+
+/// Evaluate how naturally track `from` flows into `to` based on cached BPM, Camelot key & vocal density.
+pub fn evaluate_transition(from: Option<&TrackAnalysis>, to: Option<&TrackAnalysis>) -> TransitionCheck {
+    let bpm_a = from.and_then(|a| a.bpm);
+    let bpm_b = to.and_then(|b| b.bpm);
+    let key_a = from.and_then(|a| a.key);
+    let key_b = to.and_then(|b| b.key);
+
+    let bpm_diff_pct = match (bpm_a, bpm_b) {
+        (Some(a), Some(b)) if a > 10.0 && b > 10.0 => {
+            let candidates = [b / a, b / (a * 2.0), (b * 2.0) / a];
+            let pct = candidates
+                .into_iter()
+                .map(|r| ((r - 1.0).abs() * 100.0))
+                .fold(f32::INFINITY, f32::min);
+            Some(pct)
+        }
+        _ => None,
+    };
+    let key_compat = key_a.zip(key_b).map(|(a, b)| a.compatibility(b));
+    let vocal_clash = from.zip(to).is_some_and(|(a, b)| a.tail_vocal >= 135 && b.head_vocal >= 135);
+    let ideal_ms = phrase_crossfade_ms(6000, bpm_a, bpm_b);
+
+    let mut score = 82.0f32;
+    if let Some(pct) = bpm_diff_pct {
+        score = if pct <= 1.5 {
+            score + 12.0
+        } else if pct <= 4.5 {
+            score + 4.0 - pct
+        } else {
+            score - (pct - 4.0).min(38.0) * 1.4
+        };
+    }
+    if let Some(k) = key_compat {
+        score = score * 0.55 + f32::from(k) * 0.45;
+    }
+    if vocal_clash {
+        score -= 14.0;
+    }
+
+    TransitionCheck {
+        bpm_a,
+        bpm_b,
+        bpm_diff_pct,
+        key_a,
+        key_b,
+        key_compat,
+        vocal_clash,
+        ideal_ms,
+        score: score.round().clamp(0.0, 100.0) as u8,
+    }
+}
+
+fn transition_step_cost(
+    cur_sig: (f32, Option<CamelotKey>, f32),
+    cur_artist: &str,
+    cand_sig: (f32, Option<CamelotKey>, f32),
+    cand_artist: &str,
+    target_energy: f32,
+) -> f32 {
+    let (cur_bpm, cur_key, cur_energy) = cur_sig;
+    let (bpm, key, energy) = cand_sig;
+    let ratio = tempo_match_ratio(Some(cur_bpm), Some(bpm));
+    let bpm_diff = if (ratio - 1.0).abs() > 1e-4 {
+        (ratio - 1.0).abs() * 12.0
+    } else {
+        ((cur_bpm - bpm).abs() / 55.0).min(1.6)
+    };
+    let key_penalty = match (cur_key, key) {
+        (Some(a), Some(b)) => f32::from(100u8.saturating_sub(a.compatibility(b))) / 35.0,
+        _ => 0.0,
+    };
+    let energy_step = (cur_energy - energy).abs() * 2.0 + (energy - target_energy).abs() * 0.6;
+    let artist_penalty = if !cur_artist.is_empty() && cand_artist == cur_artist { 1.4 } else { 0.0 };
+    bpm_diff + key_penalty + energy_step + artist_penalty
+}
+
+fn primary_artist(t: &Track) -> String {
+    t.artists.first().map(|a| a.name.trim().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Reorder playlist tracks for an AutoMix / Smart Reorder DJ set using cached BPM, Camelot Key & energy:
+/// avoids clustering same artists back-to-back while prioritizing harmonic & tempo compatibility.
+pub fn order_tracks_smart(tracks: &[Track], cache: &HashMap<String, TrackAnalysis>) -> Vec<Track> {
     if tracks.len() <= 2 {
         return tracks.to_vec();
     }
     let mut remaining: Vec<usize> = (0..tracks.len()).collect();
-    let sigs: Vec<(f32, f32)> = tracks.iter().map(mix_signature).collect();
+    let sigs: Vec<_> = tracks.iter().map(|t| mix_signature(t, cache)).collect();
+    let artists: Vec<String> = tracks.iter().map(primary_artist).collect();
 
-    // Start with the first upbeat/mid-energy opener rather than an abrupt outlier.
+    // Start with an opener near moderate energy (0.45) to give the energy curve room to rise cleanly.
     let first_pos = remaining
         .iter()
         .enumerate()
-        .min_by(|&(_, &a), &(_, &b)| {
-            let ea = (sigs[a].1 - 0.45).abs();
-            let eb = (sigs[b].1 - 0.45).abs();
-            ea.total_cmp(&eb)
-        })
+        .min_by(|&(_, &a), &(_, &b)| (sigs[a].2 - 0.45).abs().total_cmp(&(sigs[b].2 - 0.45).abs()))
         .map(|(idx, _)| idx)
         .unwrap_or(0);
     let mut out = Vec::with_capacity(tracks.len());
-    let mut cur_idx = remaining.remove(first_pos);
-    out.push(tracks[cur_idx].clone());
-
-    let primary_artist = |t: &Track| {
-        t.artists
-            .first()
-            .map(|a| a.name.trim().to_ascii_lowercase())
-            .unwrap_or_default()
-    };
+    let mut cur_sig = sigs[remaining[first_pos]];
+    let cur_artist_buf = artists[remaining[first_pos]].clone();
+    let mut cur_artist = cur_artist_buf;
+    out.push(tracks[remaining.remove(first_pos)].clone());
 
     while !remaining.is_empty() {
-        let (cur_bpm, cur_energy) = sigs[cur_idx];
-        let cur_artist = primary_artist(&tracks[cur_idx]);
         let progress = out.len() as f32 / tracks.len() as f32;
-        // Subtle DJ energy wave: rise toward middle peak, glide cleanly toward set closer.
         let target_energy = 0.35 + 0.30 * (progress * std::f32::consts::PI).sin();
-
         let next_pos = remaining
             .iter()
             .enumerate()
             .min_by(|&(_, &a), &(_, &b)| {
-                let cost = |idx: usize| -> f32 {
-                    let (bpm, energy) = sigs[idx];
-                    let ratio = tempo_match_ratio(Some(cur_bpm), Some(bpm));
-                    let bpm_diff = if (ratio - 1.0).abs() > 1e-4 {
-                        (ratio - 1.0).abs() * 12.0
-                    } else {
-                        ((cur_bpm - bpm).abs() / 60.0).min(1.5)
-                    };
-                    let energy_step = (cur_energy - energy).abs() * 2.2 + (energy - target_energy).abs() * 0.6;
-                    let artist_penalty = if !cur_artist.is_empty() && primary_artist(&tracks[idx]) == cur_artist {
-                        1.4
-                    } else {
-                        0.0
-                    };
-                    bpm_diff + energy_step + artist_penalty
-                };
-                cost(a).total_cmp(&cost(b))
+                let ca = transition_step_cost(cur_sig, &cur_artist, sigs[a], &artists[a], target_energy);
+                let cb = transition_step_cost(cur_sig, &cur_artist, sigs[b], &artists[b], target_energy);
+                ca.total_cmp(&cb)
             })
             .map(|(pos, _)| pos)
             .unwrap_or(0);
 
-        cur_idx = remaining.remove(next_pos);
-        out.push(tracks[cur_idx].clone());
+        let chosen = remaining.remove(next_pos);
+        cur_sig = sigs[chosen];
+        cur_artist = artists[chosen].clone();
+        out.push(tracks[chosen].clone());
     }
     out
+}
+
+/// Reorder upcoming queue tracks starting seamlessly from an already-playing `anchor` track.
+pub fn order_upcoming_tracks(anchor: Option<&Track>, upcoming: &[Track], cache: &HashMap<String, TrackAnalysis>) -> Vec<Track> {
+    if upcoming.len() <= 1 {
+        return upcoming.to_vec();
+    }
+    let Some(first_anchor) = anchor else {
+        return order_tracks_smart(upcoming, cache);
+    };
+    let mut remaining: Vec<usize> = (0..upcoming.len()).collect();
+    let sigs: Vec<_> = upcoming.iter().map(|t| mix_signature(t, cache)).collect();
+    let artists: Vec<String> = upcoming.iter().map(primary_artist).collect();
+
+    let mut cur_sig = mix_signature(first_anchor, cache);
+    let mut cur_artist = primary_artist(first_anchor);
+    let mut out = Vec::with_capacity(upcoming.len());
+
+    while !remaining.is_empty() {
+        let progress = (out.len() + 1) as f32 / (upcoming.len() + 1) as f32;
+        let target_energy = 0.35 + 0.30 * (progress * std::f32::consts::PI).sin();
+        let next_pos = remaining
+            .iter()
+            .enumerate()
+            .min_by(|&(_, &a), &(_, &b)| {
+                let ca = transition_step_cost(cur_sig, &cur_artist, sigs[a], &artists[a], target_energy);
+                let cb = transition_step_cost(cur_sig, &cur_artist, sigs[b], &artists[b], target_energy);
+                ca.total_cmp(&cb)
+            })
+            .map(|(pos, _)| pos)
+            .unwrap_or(0);
+
+        let chosen = remaining.remove(next_pos);
+        cur_sig = sigs[chosen];
+        cur_artist = artists[chosen].clone();
+        out.push(upcoming[chosen].clone());
+    }
+    out
+}
+
+/// Reorder playlist tracks for an AutoMix DJ set without external cache context.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn order_playlist_for_mix(tracks: &[Track]) -> Vec<Track> {
+    order_tracks_smart(tracks, &HashMap::new())
 }
 
 #[cfg(test)]
@@ -951,5 +1070,51 @@ mod tests {
         assert!((base.energy - 0.5).abs() < 1e-4);
         assert_eq!(base.head_peaks, vec![10, 200, 255]);
         assert_eq!(base.tail_peaks, vec![220, 140, 30]);
+    }
+
+    #[test]
+    fn smart_reorder_prefers_harmonic_camelot_and_matching_bpm() {
+        let anchor = test_track("t0", "DJ A", 200);
+        let t_good = test_track("t_good", "DJ B", 205);
+        let t_clash = test_track("t_clash", "DJ C", 205);
+        let mut cache = HashMap::new();
+        cache.insert(
+            "t0".into(),
+            TrackAnalysis { bpm: Some(124.0), key: Some(CamelotKey { number: 8, minor: true }), energy: 0.50, ..Default::default() },
+        );
+        cache.insert(
+            "t_good".into(),
+            TrackAnalysis { bpm: Some(125.0), key: Some(CamelotKey { number: 9, minor: true }), energy: 0.52, ..Default::default() },
+        );
+        cache.insert(
+            "t_clash".into(),
+            TrackAnalysis { bpm: Some(92.0), key: Some(CamelotKey { number: 2, minor: false }), energy: 0.52, ..Default::default() },
+        );
+
+        let ordered = order_upcoming_tracks(Some(&anchor), &[t_clash, t_good], &cache);
+        assert_eq!(ordered[0].id, "t_good");
+        assert_eq!(ordered[1].id, "t_clash");
+    }
+
+    #[test]
+    fn transition_check_computes_bpm_delta_camelot_and_vocal_clash() {
+        let a = TrackAnalysis {
+            bpm: Some(120.0),
+            key: Some(CamelotKey { number: 8, minor: true }),
+            tail_vocal: 150,
+            ..Default::default()
+        };
+        let b = TrackAnalysis {
+            bpm: Some(124.0),
+            key: Some(CamelotKey { number: 9, minor: true }),
+            head_vocal: 160,
+            ..Default::default()
+        };
+        let check = evaluate_transition(Some(&a), Some(&b));
+        assert!((check.bpm_diff_pct.unwrap() - 3.3333).abs() < 0.05);
+        assert_eq!(check.key_compat, Some(90));
+        assert!(check.vocal_clash);
+        assert_eq!(check.ideal_ms, 6000);
+        assert!(check.score < 85 && check.score > 50);
     }
 }

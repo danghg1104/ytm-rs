@@ -11,6 +11,7 @@ ui-previous = Previous
 ui-next = Next
 ui-shuffle = Shuffle
 ui-automix = AutoMix
+ui-smart-reorder = Smart Reorder
 ui-shuffle-play = Shuffle play
 ui-repeat = Repeat
 ui-radio = Radio

@@ -123,7 +123,7 @@ impl App {
                 self.queue_source = self.page_source();
                 self.queue_list = self.page_queue_list();
                 let fill = self.page_fill(&tracks);
-                let ordered = crate::audio::automix::order_playlist_for_mix(&tracks);
+                let ordered = crate::audio::automix::order_tracks_smart(&tracks, &self.mix_cache);
                 self.crossfade = true;
                 self.crossfade_style = crate::audio::CrossfadeStyle::AutoMix;
                 self.crossfade_secs = self.crossfade_secs.clamp(5, super::CROSSFADE_MAX);
@@ -247,6 +247,13 @@ impl App {
             Action::QueueClear => {
                 if let Some(saved) = self.queue.clear() {
                     self.toast_undo(crate::tr!("status-cleared-queue"), Undo::Queue(saved));
+                }
+            }
+            Action::SmartReorderQueue => {
+                if let Some(saved) = self.queue.smart_reorder_upcoming(&self.mix_cache) {
+                    self.clear_staged();
+                    self.prefetch_next();
+                    self.toast_undo(crate::tr!("status-smart-reordered"), Undo::Queue(saved));
                 }
             }
             Action::Undo => self.undo(),
