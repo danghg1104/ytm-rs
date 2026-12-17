@@ -124,11 +124,14 @@ impl App {
                 self.queue_list = self.page_queue_list();
                 let fill = self.page_fill(&tracks);
                 let ordered = crate::audio::automix::order_tracks_smart(&tracks, &self.mix_cache);
+                let prefs = self.current_account_mix_prefs();
                 self.crossfade = true;
-                self.crossfade_style = crate::audio::CrossfadeStyle::AutoMix;
-                self.crossfade_secs = self.crossfade_secs.clamp(5, super::CROSSFADE_MAX);
+                self.crossfade_style = prefs.style;
+                self.crossfade_secs = prefs.secs.clamp(5, super::CROSSFADE_MAX);
+                self.crossfade_skips = prefs.on_skip;
                 self.set_crossfade();
                 self.audio.set_crossfade_style(self.crossfade_style);
+                self.sync_account_mix_prefs();
                 self.play_list_filling(self.listed(ordered), 0, fill);
                 self.toast(crate::tr!("status-automix-started"));
             }

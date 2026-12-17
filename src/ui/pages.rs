@@ -1777,7 +1777,7 @@ fn collection_details(app: &mut App, ui: &mut Ui, id: &str, look: &crate::preset
             if pill(ui, crate::tr!("ui-shuffle"), Some(icon::SHUFFLE), false).clicked() && !tracks.is_empty() {
                 acts.push(Action::Shuffle(tracks.clone()));
             }
-            if !is_album && !tracks.is_empty() && pill(ui, crate::tr!("ui-automix"), Some(icon::SPARKLES), false).clicked() {
+            if !is_album && !tracks.is_empty() && pill(ui, crate::tr!("ui-automix"), Some(icon::SPARKLES), app.crossfade).clicked() {
                 acts.push(Action::AutoMix(tracks.clone()));
             }
             if let Some(first) = tracks.first()
@@ -3179,9 +3179,10 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        setting_row(ui, tr!("settings-crossfade-songs"), Some(tr!("settings-crossfade-songs-desc")), |ui| {
-            if toggle(ui, &mut app.crossfade, tr!("settings-crossfade-songs")).changed() {
-                app.set_crossfade();
+        setting_row(ui, tr!("settings-automix-account"), Some(tr!("settings-automix-account-desc")), |ui| {
+            let mut on = app.crossfade;
+            if toggle(ui, &mut on, tr!("settings-automix-account")).changed() {
+                app.set_automix_enabled(on);
             }
         });
         if app.crossfade {
@@ -3189,6 +3190,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             setting_row_wide(ui, tr!("settings-crossfade-length"), None, SLIDER_W, |ui| {
                 if seconds_slider(ui, &mut app.crossfade_secs, 1..=super::CROSSFADE_MAX, tr!("settings-crossfade-length")).changed() {
                     app.set_crossfade();
+                    app.sync_account_mix_prefs();
                 }
             });
             divider(ui);
@@ -3201,6 +3203,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                         if option_row(ui, style.label(), style == app.crossfade_style).clicked() {
                             app.crossfade_style = style;
                             app.audio.set_crossfade_style(style);
+                            app.sync_account_mix_prefs();
                             ui.close();
                         }
                     }
@@ -3208,7 +3211,9 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
             setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
-                toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
+                if toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping")).changed() {
+                    app.sync_account_mix_prefs();
+                }
             });
         }
         divider(ui);

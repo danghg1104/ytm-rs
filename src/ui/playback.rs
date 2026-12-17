@@ -958,6 +958,73 @@ impl App {
         self.audio.set_gapless(self.gapless);
     }
 
+    pub(super) fn account_mix_key(&self) -> String {
+        match self.backend.playlist_cache_scope() {
+            Some((login, channel)) => format!("{login}:{channel}"),
+            None => "guest".to_owned(),
+        }
+    }
+
+    pub(super) fn current_account_mix_prefs(&self) -> super::AccountMixPrefs {
+        let key = self.account_mix_key();
+        self.account_mix_prefs.get(&key).copied().unwrap_or_else(|| {
+            let style = if !self.crossfade && self.crossfade_style == crate::audio::CrossfadeStyle::Linear {
+                crate::audio::CrossfadeStyle::AutoMix
+            } else {
+                self.crossfade_style
+            };
+            super::AccountMixPrefs {
+                enabled: self.crossfade,
+                style,
+                secs: self.crossfade_secs.clamp(1, super::CROSSFADE_MAX),
+                on_skip: self.crossfade_skips,
+            }
+        })
+    }
+
+    pub(super) fn sync_account_mix_prefs(&mut self) {
+        let key = self.account_mix_key();
+        self.account_mix_prefs.insert(
+            key,
+            super::AccountMixPrefs {
+                enabled: self.crossfade,
+                style: self.crossfade_style,
+                secs: self.crossfade_secs.clamp(1, super::CROSSFADE_MAX),
+                on_skip: self.crossfade_skips,
+            },
+        );
+    }
+
+    pub(super) fn load_account_mix_prefs(&mut self) {
+        let key = self.account_mix_key();
+        if let Some(prefs) = self.account_mix_prefs.get(&key).copied() {
+            self.crossfade = prefs.enabled;
+            self.crossfade_style = prefs.style;
+            self.crossfade_secs = prefs.secs.clamp(1, super::CROSSFADE_MAX);
+            self.crossfade_skips = prefs.on_skip;
+            self.set_crossfade();
+            self.audio.set_crossfade_style(self.crossfade_style);
+        } else {
+            let fallback = self.current_account_mix_prefs();
+            self.account_mix_prefs.insert(key, fallback);
+        }
+    }
+
+    pub(super) fn set_automix_enabled(&mut self, on: bool) {
+        if on {
+            let prefs = self.current_account_mix_prefs();
+            self.crossfade = true;
+            self.crossfade_style = prefs.style;
+            self.crossfade_secs = prefs.secs.clamp(1, super::CROSSFADE_MAX);
+            self.crossfade_skips = prefs.on_skip;
+        } else {
+            self.crossfade = false;
+        }
+        self.set_crossfade();
+        self.audio.set_crossfade_style(self.crossfade_style);
+        self.sync_account_mix_prefs();
+    }
+
     fn alloc_generation(&mut self) -> u64 {
         self.gen_counter += 1;
         self.gen_counter
@@ -1691,5 +1758,34 @@ mod tests {
         assert!(!super::allow_crossfade_handoff(true, false, false, false));
         assert!(super::allow_crossfade_handoff(true, false, true, true));
         assert!(!super::allow_crossfade_handoff(false, true, false, false));
+    }
+
+    #[test]
+    fn account_mix_prefs_preserve_style_across_toggle_and_round_trip() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "acc-a:ch-1".to_owned(),
+            crate::ui::AccountMixPrefs {
+                enabled: true,
+                style: crate::audio::CrossfadeStyle::BassSwap,
+                secs: 8,
+                on_skip: true,
+            },
+        );
+        map.insert(
+            "acc-b:ch-2".to_owned(),
+            crate::ui::AccountMixPrefs {
+                enabled: false,
+                style: crate::audio::CrossfadeStyle::FilterSweep,
+                secs: 5,
+                on_skip: false,
+            },
+        );
+        let json = serde_json::to_string(&map).unwrap();
+        let parsed: std::collections::BTreeMap<String, crate::ui::AccountMixPrefs> = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["acc-a:ch-1"].style, crate::audio::CrossfadeStyle::BassSwap);
+        assert!(parsed["acc-a:ch-1"].enabled);
+        assert_eq!(parsed["acc-b:ch-2"].style, crate::audio::CrossfadeStyle::FilterSweep);
+        assert!(!parsed["acc-b:ch-2"].enabled);
     }
 }

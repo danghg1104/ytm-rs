@@ -2743,6 +2743,22 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
                     app.set_fullscreen(ui.ctx(), fs);
                 }
             }
+            if !app.jam.guest() {
+                let label = if app.crossfade {
+                    crate::tr!("player-automix-off")
+                } else {
+                    crate::tr!("player-automix-on")
+                };
+                if widgets::menu_action(ui, Some(icon::SPARKLES), label) {
+                    let next_on = !app.crossfade;
+                    app.set_automix_enabled(next_on);
+                    app.toast(if next_on {
+                        crate::tr!("status-automix-started")
+                    } else {
+                        crate::tr!("status-automix-off")
+                    });
+                }
+            }
             if !app.jam.guest()
                 && let Some(next_track) = app.gapless_next(app.repeats_one()).cloned()
             {

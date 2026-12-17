@@ -1000,6 +1000,8 @@ pub struct App {
     handoff: bool,
     /// Per-pair custom DJ mix settings (`from_id->to_id`), saved on disk.
     manual_mixes: std::collections::HashMap<String, crate::audio::automix::ManualMix>,
+    /// Per-account AutoMix / transition preferences (`login:channel` or `"guest"`), saved on disk.
+    account_mix_prefs: std::collections::BTreeMap<String, AccountMixPrefs>,
     /// Cached per-track musical analysis (BPM, Camelot key, energy, cue points, vocal map, waveform).
     mix_cache: std::collections::HashMap<String, crate::audio::automix::TrackAnalysis>,
     /// Recent `(generation, track_id)` mappings so background head/tail analyses resolve cleanly.
@@ -1242,6 +1244,26 @@ pub struct App {
 
 /// Longest crossfade offered, in seconds.
 pub(super) const CROSSFADE_MAX: u32 = 12;
+
+/// Per-account AutoMix / crossfade preferences so each signed-in account keeps its own mixing style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct AccountMixPrefs {
+    pub enabled: bool,
+    pub style: crate::audio::CrossfadeStyle,
+    pub secs: u32,
+    pub on_skip: bool,
+}
+
+impl Default for AccountMixPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: crate::audio::CrossfadeStyle::AutoMix,
+            secs: 6,
+            on_skip: false,
+        }
+    }
+}
 
 /// A pinned device: where it plays, and its name as it was picked.
 pub(super) type Pin = (crate::destination::Destination, String);
@@ -1694,6 +1716,7 @@ impl App {
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
             manual_mixes: get("manual_mixes").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            account_mix_prefs: get("account_mix_prefs").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             mix_cache: get("mix_analysis_cache").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             gen_tracks: std::collections::VecDeque::with_capacity(16),
             transition_from: None,
@@ -1905,6 +1928,7 @@ impl App {
         app.audio.set_normalize(app.normalize);
         app.set_gapless();
         app.audio.set_spectrum(false);
+        app.load_account_mix_prefs();
         app.set_crossfade();
         app.audio.set_crossfade_style(app.crossfade_style);
         app.audio.set_pause_fade(app.pause_fade);
@@ -3488,6 +3512,7 @@ impl App {
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
         storage.set_string("crossfade_style", self.crossfade_style.key().to_owned());
         storage.set_string("crossfade_skips", b(self.crossfade_skips));
+        storage.set_string("account_mix_prefs", serde_json::to_string(&self.account_mix_prefs).unwrap_or_default());
         storage.set_string("eq", b(self.eq_on));
         storage.set_string("eq_gains", self.eq_gains.map(|g| g.to_string()).join(","));
         storage.set_string("eq_no_clip", b(self.eq_no_clip));

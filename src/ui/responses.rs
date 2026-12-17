@@ -1297,6 +1297,7 @@ impl App {
         super::saved::reset(v);
         self.library_removals = Default::default();
         self.switch_offline_playlists();
+        self.load_account_mix_prefs();
         self.channels = None;
         self.channels_asked = None;
         // Recent searches belong to the account.
