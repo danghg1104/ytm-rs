@@ -231,7 +231,7 @@ pub fn analyze_mono_spectrum(mono: &[f32], sample_rate: u32) -> (Option<CamelotK
     let mut chroma = [0.0f32; 12];
     let mut vocal_ratios = Vec::with_capacity(mono.len() / ANALYSIS_FFT_N);
 
-    for chunk in mono.chunks_exact(ANALYSIS_FFT_N) {
+    for chunk in mono.as_chunks::<ANALYSIS_FFT_N>().0 {
         for ((dst, &s), &w) in input.iter_mut().zip(chunk).zip(&window) {
             *dst = s * w;
         }
@@ -440,6 +440,10 @@ pub fn estimate_bpm_from_envelope(levels: &[f32], frame_hz: f32) -> Option<f32> 
     if levels.len() < 40 || frame_hz <= 0.0 {
         return None;
     }
+    let level_mean = levels.iter().sum::<f32>() / levels.len() as f32;
+    if level_mean <= 1e-4 {
+        return None;
+    }
     // Positive half-wave flux highlights kick/snare attacks cleanly.
     let mut flux = Vec::with_capacity(levels.len() - 1);
     let mut flux_sum = 0.0f32;
@@ -449,7 +453,8 @@ pub fn estimate_bpm_from_envelope(levels: &[f32], frame_hz: f32) -> Option<f32> 
         flux_sum += d;
     }
     let mean = flux_sum / flux.len() as f32;
-    if mean <= 1e-4 {
+    // Reject flat ambient tones whose fractional hop-beating creates tiny periodic RMS ripples.
+    if mean <= (level_mean * 0.018).max(1e-4) {
         return None;
     }
     for x in &mut flux {
@@ -936,11 +941,8 @@ pub fn auto_pair_recipe(
     } else {
         super::EqTrim::default()
     };
-    let tight_bpm = out_bpm.zip(in_bpm).is_some_and(|(a, b)| a > 10.0 && b > 10.0 && (b / a - 1.0).abs() <= 0.025);
-    let style = if in_energy > out_energy + 0.16 {
+    let style = if in_energy > out_energy + 0.16 && (out_bpm.zip(in_bpm).is_none_or(|(a, b)| (b / a - 1.0).abs() <= 0.08)) {
         CrossfadeStyle::Rise
-    } else if tight_bpm && in_energy >= 0.58 && out_energy < 0.45 {
-        CrossfadeStyle::DropCut
     } else {
         CrossfadeStyle::AutoMix
     };
@@ -1520,8 +1522,8 @@ mod tests {
         assert_eq!(rise_style, CrossfadeStyle::Rise);
         assert!(duck);
 
-        let (drop_style, _, _, no_duck) = auto_pair_recipe(60, 80, Some(126.0), Some(128.0), 0.32, 0.68);
-        assert_eq!(drop_style, CrossfadeStyle::DropCut);
+        let (drop_style, _, _, no_duck) = auto_pair_recipe(60, 80, Some(126.0), Some(128.0), 0.32, 0.38);
+        assert_eq!(drop_style, CrossfadeStyle::AutoMix);
         assert!(!no_duck);
 
         let (_, _, bass_trim, _) = auto_pair_recipe(120, 120, Some(120.0), Some(120.0), 0.55, 0.60);

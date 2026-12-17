@@ -1118,9 +1118,13 @@ impl App {
             return;
         };
         // The staged song is never a hidden one (`gapless_next`, `sync_staged`): the queue
-        // steps onto what the audio now plays. Preserve outgoing cover for dual-cover mix UI.
-        if self.audio.status.mix_progress().is_some() {
-            self.transition_from_thumbs = self.current().map(|t| t.thumbs.clone());
+        // steps onto what the audio now plays. Preserve outgoing cover for dual-cover mix UI
+        // synchronously whenever crossfade or a per-pair mix is active (even before `AudioCmd::Start` sets `mix_duration_ms`).
+        if self.crossfade || self.upcoming_mix_state().is_some_and(|(_, _, s)| s.is_some()) || self.audio.status.mix_progress().is_some() {
+            self.mix_from_thumbs = self.current().map(|t| t.thumbs.clone());
+            self.transition_from_thumbs = None;
+        } else {
+            self.mix_from_thumbs = None;
         }
         if !staged.repeat_one && !self.queue.advance() {
             self.stop_untracked_gapless();

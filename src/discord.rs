@@ -368,15 +368,16 @@ pub struct Discord {
 }
 
 impl Discord {
+    #[cfg(not(target_os = "android"))]
     pub fn spawn() -> Option<Self> {
-        #[cfg(not(target_os = "android"))]
-        {
-            let id = std::env::var("YTM_DISCORD_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_owned());
-            let (tx, rx) = crossbeam_channel::unbounded();
-            std::thread::Builder::new().name("discord".into()).spawn(move || run(&id, rx)).ok()?;
-            return Some(Self { tx });
-        }
-        #[cfg(target_os = "android")]
+        let id = std::env::var("YTM_DISCORD_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_owned());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::Builder::new().name("discord".into()).spawn(move || run(&id, rx)).ok()?;
+        Some(Self { tx })
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn spawn() -> Option<Self> {
         None
     }
 

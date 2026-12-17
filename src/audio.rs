@@ -1095,8 +1095,11 @@ struct Fading {
 }
 
 /// Next track pre-opened & warmed in RAM for zero-latency dual-deck crossfade handoff.
+/// Next track pre-opened & warmed in RAM for zero-latency dual-deck crossfade handoff.
+/// Holding `decoder` keeps `StreamReader` count >= 1 so background download never cancels.
 struct StagedCrossfade {
     generation: u64,
+    decoder: TrackDecoder,
     shared: Arc<Shared>,
     fallback_duration_ms: u64,
 }
@@ -2449,7 +2452,7 @@ fn run(
                         let skipped = skip_exact(&mut decoder, ch, rate, Duration::from_millis(u64::from(aligned_ms)));
                         (skipped, hmix)
                     } else {
-                        (skip_lead_db(&mut decoder, ch, rate, avail.min(MAX_LEAD), SILENT_DB), None)
+                        (skip_lead(&mut decoder, ch, rate, avail.min(MAX_LEAD)), None)
                     }
                 } else {
                     (Duration::ZERO, None)
@@ -2578,9 +2581,22 @@ fn run(
                     continue;
                 };
                 if wants_crossfade {
-                    drop(next_tempo);
-                    staged_mix_deck = Some(StagedCrossfade { generation, shared: s, fallback_duration_ms });
-                    log::debug!("audio: pre-staged dual-deck crossfade generation {generation} behind {after}");
+                    // Open our own reader BEFORE dropping `next_tempo` so `StreamReader::drop`
+                    // never sees `readers == 0` and cancels the background HTTP download!
+                    match stream::decoder(s.clone(), false) {
+                        Ok(decoder) => {
+                            drop(next_tempo);
+                            staged_mix_deck = Some(StagedCrossfade { generation, decoder, shared: s, fallback_duration_ms });
+                            log::debug!("audio: pre-staged dual-deck crossfade generation {generation} behind {after}");
+                        }
+                        Err(e) => {
+                            log::warn!("audio: failed to pre-open crossfade decoder ({e:#})");
+                            drop(next_tempo);
+                            if shared.as_ref().is_none_or(|c| !Arc::ptr_eq(c, &s)) {
+                                s.cancel();
+                            }
+                        }
+                    }
                 } else {
                     let gain = norm_gain(&status, Some(&s));
                     let (next_fade_out, next_norm) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(gain.to_bits())));
@@ -3171,29 +3187,23 @@ fn run(
                     && fading.iter().all(|f| f.player.empty())
                     && status.wanted_gen.compare_exchange(current, staged.generation, Ordering::AcqRel, Ordering::Relaxed).is_ok()
                 {
-                    if let Ok(decoder) = stream::decoder(staged.shared.clone(), false) {
-                        let _ = status.staged_gen.compare_exchange(staged.generation, 0, Ordering::AcqRel, Ordering::Relaxed);
-                        pending_mix = current_next_mix;
-                        let scanned = tail_known(&tail);
-                        let (known, tail_bpm, tail_beat) = (scanned.map(|s| s.tail), scanned.and_then(|s| s.bpm), scanned.and_then(|s| s.beat));
-                        let (tail_vocal, tail_energy) = scanned.map_or((0, 0.4), |s| (s.vocal, s.energy));
-                        let left = end.saturating_sub(pos).div_f32(status.speed());
-                        let outro = known.is_some_and(|t| t.outro(end.saturating_sub(pos)));
-                        let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), Some(left))), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32, tail_vocal, tail_energy });
-                        if staged.shared.duration_ms == 0 && staged.fallback_duration_ms > 0 {
-                            status.duration_ms.store(staged.fallback_duration_ms, Ordering::Relaxed);
-                        }
-                        current = 0;
-                        prepared_seek = Prepared::default();
-                        let _ = tx.send(AudioCmd::Start { generation: staged.generation, decoder, shared: staged.shared, at: Duration::ZERO });
-                        let _ = events.send(AudioEvent::GaplessAdvanced { generation: staged.generation });
-                        wake();
-                    } else {
-                        staged.shared.cancel();
-                        let _ = events.send(AudioEvent::Ending { generation: current });
-                        wake();
+                    let _ = status.staged_gen.compare_exchange(staged.generation, 0, Ordering::AcqRel, Ordering::Relaxed);
+                    pending_mix = current_next_mix;
+                    let scanned = tail_known(&tail);
+                    let (known, tail_bpm, tail_beat) = (scanned.map(|s| s.tail), scanned.and_then(|s| s.bpm), scanned.and_then(|s| s.beat));
+                    let (tail_vocal, tail_energy) = scanned.map_or((0, 0.4), |s| (s.vocal, s.energy));
+                    let left = end.saturating_sub(pos).div_f32(status.speed());
+                    let outro = known.is_some_and(|t| t.outro(end.saturating_sub(pos)));
+                    let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
+                    fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), mix_eq: mix_eq.clone(), waiting: Some((Instant::now(), Some(left))), outro, tail_bpm, tail_beat, mix_start_ms: pos.as_millis() as u32, tail_vocal, tail_energy });
+                    if staged.shared.duration_ms == 0 && staged.fallback_duration_ms > 0 {
+                        status.duration_ms.store(staged.fallback_duration_ms, Ordering::Relaxed);
                     }
+                    current = 0;
+                    prepared_seek = Prepared::default();
+                    let _ = tx.send(AudioCmd::Start { generation: staged.generation, decoder: staged.decoder, shared: staged.shared, at: Duration::ZERO });
+                    let _ = events.send(AudioEvent::GaplessAdvanced { generation: staged.generation });
+                    wake();
                 } else {
                     let _ = events.send(AudioEvent::Ending { generation: current });
                     wake();

@@ -33,7 +33,7 @@ impl Qr {
             bits.push(false);
         }
         let mut codewords = Vec::with_capacity(data_cw + ec_cw);
-        for chunk in bits.chunks_exact(8) {
+        for chunk in bits.as_chunks::<8>().0 {
             let mut val = 0u8;
             for &bit in chunk {
                 val = (val << 1) | u8::from(bit);
@@ -91,8 +91,8 @@ fn push_bits(out: &mut Vec<bool>, val: u32, count: usize) {
 fn gf_tables() -> ([u8; 256], [u8; 256]) {
     let (mut exp, mut log) = ([0u8; 256], [0u8; 256]);
     let mut x = 1u16;
-    for i in 0..255 {
-        exp[i] = x as u8;
+    for (i, slot) in exp.iter_mut().enumerate().take(255) {
+        *slot = x as u8;
         log[x as usize] = i as u8;
         x <<= 1;
         if x >= 256 {

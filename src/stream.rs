@@ -1561,6 +1561,19 @@ mod tests {
         assert!(trimmed.iter().all(|&s| s == 1.0));
     }
 
+    #[test]
+    fn overlapping_stream_reader_handoff_keeps_download_uncancelled() {
+        let shared = super::Shared::feed(128 * 1024, 10_000, false);
+        let first = super::StreamReader::new(shared.clone());
+        // Opening the second reader before dropping the first (staged crossfade handoff) keeps readers >= 1.
+        let second = super::StreamReader::new(shared.clone());
+        drop(first);
+        assert!(!shared.inner.lock().unwrap().cancelled);
+        // Dropping the last active reader cancels background downloads cleanly.
+        drop(second);
+        assert!(shared.inner.lock().unwrap().cancelled);
+    }
+
     /// A real podcast's newest episode played the way an RSS episode is: found past its
     /// tracking redirects, downloaded in `Range` requests, decoded as MP3, seeked.
     /// `cargo test --release -- --ignored feed_file_live --nocapture`

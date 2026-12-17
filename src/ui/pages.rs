@@ -1675,6 +1675,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collection_cover(ui: &mut Ui, side: f32, look: &crate::preset::Preset, thumbs: &[crate::model::Thumb], id: &str, editable: bool, preview: bool, acts: &mut Vec<Action>) {
     let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(side), if editable || preview { Sense::click() } else { Sense::hover() });
     let img = if look.app.header_art_hover != 1.0 { Rect::from_center_size(img.center(), img.size() * (1.0 + (look.app.header_art_hover - 1.0) * theme::anim_bool(ui.ctx(), "header-art-h", img_resp.hovered(), 0.2))) } else { img };

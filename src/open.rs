@@ -4,7 +4,7 @@
 //! started that way finds no display and can't start. The children get the environment
 //! the app itself was started with.
 // The spawn is Linux's (and the BSDs'); the rest is plain and tested everywhere.
-#![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code, unused_imports))]
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;

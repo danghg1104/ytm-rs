@@ -69,7 +69,7 @@ impl StatsStore {
                 (score > 0).then_some((score, e.timestamps.len(), last, &e.track))
             })
             .collect();
-        scored.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+        scored.sort_by_key(|a| std::cmp::Reverse((a.0, a.1, a.2)));
         let top_tracks = scored.into_iter().take(limit).map(|(c, _, _, t)| (t.clone(), c)).collect();
 
         let mut artists: HashMap<&str, usize> = HashMap::new();

@@ -1395,7 +1395,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         ui.multiply_opacity(settle_fade);
     }
     let round = cs.shape != Shape::Rounded && !fs.plain_shape;
-    let mix_active = !round && app.audio.status.mix_progress().is_some() && app.mix_from_thumbs.is_some();
+    let mix_active = app.audio.status.mix_progress().is_some() && app.mix_from_thumbs.is_some();
     let radius = if round { side / 2.0 } else { fs.radius.or(fs.radius_pct.map(|p| p * side)).unwrap_or(cs.radius_pct.map_or(cs.radius, |p| p * side)).clamp(0.0, (side / 2.0).max(0.0)) };
     let top_only = cs.top_only || fs.top_only;
     let cr = if top_only && !round { egui::CornerRadius { nw: radius.min(255.0) as u8, ne: radius.min(255.0) as u8, sw: 0, se: 0 } } else { egui::CornerRadius::same(radius.min(255.0) as u8) };
@@ -1421,7 +1421,37 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     let brightness = fs.brightness.unwrap_or(cs.brightness);
     let tint = Color32::from_gray((brightness.clamp(0.1, 1.0) * 255.0) as u8);
-    if round {
+    if mix_active
+        && let (Some(mix_p), Some(prev_thumbs)) = (app.audio.status.mix_progress(), app.mix_from_thumbs.as_deref())
+    {
+        if !app.window_hidden {
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+        }
+        let (out_c, in_c) = mix_cover_frames(art.center(), art.width(), mix_p);
+        let clip_mix = art.expand2(vec2(((col.width() - art.width()) * 0.5).max(16.0), 12.0));
+        let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(clip_mix));
+        mui.set_clip_rect(clip_mix.intersect(ui.clip_rect()));
+        for (card, thumbs, is_in) in [(out_c, prev_thumbs, false), (in_c, track.thumbs.as_slice(), true)] {
+            if card.alpha <= 0.01 || card.side <= 1.0 {
+                continue;
+            }
+            let r = Rect::from_center_size(card.center, Vec2::splat(card.side));
+            let card_rad = if round { card.side * 0.5 } else { radius.min(card.side * 0.14).clamp(6.0, 24.0) };
+            let card_px = (card.side * ui.ctx().pixels_per_point()).max(32.0) as u32;
+            if shadow_a > 0.0 {
+                widgets::soft_shadow(&mui, r, card_rad.min(255.0), cs.shadow_blur * 0.7, (shadow_a * card.alpha).min(1.0));
+            }
+            widgets::paint_cover_px(&mui, r, thumbs, card_rad, card.alpha, card_px);
+            if is_in {
+                mui.painter().rect_stroke(
+                    r,
+                    card_rad,
+                    egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.22 * card.alpha)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    } else if round {
         if cs.shape == Shape::Record && (app.playing() || cs.spin_when_paused) {
             // Real time since the last frame: egui's smoothed estimate makes uneven frames step.
             let last_id = egui::Id::unique("record-last-frame");
@@ -1443,36 +1473,6 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             }
             p.circle_filled(art.center(), side * 0.09, theme::shade(0.35));
             p.circle_filled(art.center(), side * 0.022, Color32::from_rgb(10, 10, 12));
-        }
-    } else if mix_active
-        && let (Some(mix_p), Some(prev_thumbs)) = (app.audio.status.mix_progress(), app.mix_from_thumbs.as_deref())
-    {
-        if !app.window_hidden {
-            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
-        }
-        let (out_c, in_c) = mix_cover_frames(art.center(), art.width(), mix_p);
-        let clip_mix = art.expand2(vec2(((col.width() - art.width()) * 0.5).max(16.0), 12.0));
-        let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(clip_mix));
-        mui.set_clip_rect(clip_mix.intersect(ui.clip_rect()));
-        for (card, thumbs, is_in) in [(out_c, prev_thumbs, false), (in_c, track.thumbs.as_slice(), true)] {
-            if card.alpha <= 0.01 || card.side <= 1.0 {
-                continue;
-            }
-            let r = Rect::from_center_size(card.center, Vec2::splat(card.side));
-            let card_rad = radius.min(card.side * 0.14).clamp(6.0, 24.0);
-            let card_px = (card.side * ui.ctx().pixels_per_point()).max(32.0) as u32;
-            if shadow_a > 0.0 {
-                widgets::soft_shadow(&mui, r, card_rad.min(255.0), cs.shadow_blur * 0.7, (shadow_a * card.alpha).min(1.0));
-            }
-            widgets::paint_cover_px(&mui, r, thumbs, card_rad, card.alpha, card_px);
-            if is_in {
-                mui.painter().rect_stroke(
-                    r,
-                    card_rad,
-                    egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.22 * card.alpha)),
-                    egui::StrokeKind::Inside,
-                );
-            }
         }
     } else {
         if top_only {
@@ -2836,7 +2836,7 @@ fn eq_row(app: &mut App, ui: &mut Ui) {
         }
         for (name, gains) in &eq::PRESETS {
             let active = app.eq_on && current_name == Some(*name);
-            if widgets::menu_choice(ui, super::pages::eq_preset_label(*name), active) {
+            if widgets::menu_choice(ui, super::pages::eq_preset_label(name), active) {
                 pick = Some(Some(*gains));
             }
         }
