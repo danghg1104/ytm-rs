@@ -60,6 +60,9 @@ public class LoginActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(false);
         String ua = settings.getUserAgentString();
         if (ua != null && ua.contains("; wv)")) {
@@ -81,7 +84,7 @@ public class LoginActivity extends Activity {
                     return false;
                 }
                 String scheme = uri.getScheme();
-                if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                if (!"https".equalsIgnoreCase(scheme)) {
                     return true;
                 }
                 return false;

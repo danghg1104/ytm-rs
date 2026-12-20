@@ -64,3 +64,17 @@ jobs:
         with:
           name: ytm-rs-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  security-audit:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit Rust dependencies
+        run: cargo audit
