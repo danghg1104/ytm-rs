@@ -52,4 +52,5 @@ status-track-from-device = Picked up “{ $title }” from your other device. Pr
 status-track-disconnected = Lost the connection while playing “{ $title }”. Press play to continue.
 status-automix-started = AutoMix enabled — matching BPM, phrases & smooth bass transitions
 status-automix-off = AutoMix turned off
+status-manual-mixes-cleared = Cleared all saved manual mixes
 status-smart-reordered = Queue reordered by BPM, Camelot key & energy

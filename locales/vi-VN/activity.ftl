@@ -49,4 +49,5 @@ status-track-from-device = Đã nhận được “{ $title }” từ thiết b�
 status-track-disconnected = Mất kết nối khi đang phát “{ $title }”. Nhấn phát để tiếp tục.
 status-automix-started = Đã bật AutoMix — khớp nhịp BPM, chọn điểm vào mượt & chuyển bass kiểu DJ
 status-automix-off = Đã tắt AutoMix
+status-manual-mixes-cleared = Đã xóa toàn bộ các cặp mix đã lưu tay
 status-smart-reordered = Đã sắp xếp hàng đợi theo BPM, tông Camelot & năng lượng

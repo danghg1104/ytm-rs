@@ -1245,6 +1245,34 @@ pub struct App {
 /// Longest crossfade offered, in seconds.
 pub(super) const CROSSFADE_MAX: u32 = 12;
 
+/// Quick one-tap AutoMix style presets saved per account via `AccountMixPrefs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MixPreset {
+    Gentle,
+    Balanced,
+    ClubDj,
+}
+
+impl MixPreset {
+    pub const ALL: [Self; 3] = [Self::Gentle, Self::Balanced, Self::ClubDj];
+
+    pub fn params(self) -> (crate::audio::CrossfadeStyle, u32, bool) {
+        match self {
+            Self::Gentle => (crate::audio::CrossfadeStyle::Smooth, 4, false),
+            Self::Balanced => (crate::audio::CrossfadeStyle::AutoMix, 6, false),
+            Self::ClubDj => (crate::audio::CrossfadeStyle::BassSwap, 9, true),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Gentle => crate::tr!("settings-automix-preset-gentle").to_owned(),
+            Self::Balanced => crate::tr!("settings-automix-preset-balanced").to_owned(),
+            Self::ClubDj => crate::tr!("settings-automix-preset-club").to_owned(),
+        }
+    }
+}
+
 /// Per-account AutoMix / crossfade preferences so each signed-in account keeps its own mixing style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct AccountMixPrefs {
@@ -1254,14 +1282,16 @@ pub(super) struct AccountMixPrefs {
     pub on_skip: bool,
 }
 
+impl AccountMixPrefs {
+    pub fn matching_preset(&self) -> Option<MixPreset> {
+        MixPreset::ALL.into_iter().find(|p| p.params() == (self.style, self.secs, self.on_skip))
+    }
+}
+
 impl Default for AccountMixPrefs {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            style: crate::audio::CrossfadeStyle::AutoMix,
-            secs: 6,
-            on_skip: false,
-        }
+        let (style, secs, on_skip) = MixPreset::Balanced.params();
+        Self { enabled: false, style, secs, on_skip }
     }
 }
 

@@ -782,6 +782,7 @@ impl App {
         };
         self.audio.send(if allow_handoff { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.audio.send(AudioCmd::Warm);
+        self.audio.set_crossfade(self.effective_crossfade_secs());
         self.sync_next_mix();
         self.buffering = true;
         self.seek_drag = None;
@@ -944,11 +945,23 @@ impl App {
         (self.speed - 1.0).abs() > 0.001 || self.transpose != 0 || self.reverb > 0
     }
 
+    pub(super) fn is_playing_podcast(&self) -> bool {
+        matches!(self.queue_source.as_ref(), Some(crate::model::Target::Playlist(id)) if self.opened(id).is_some_and(|o| o.c.is_show()))
+    }
+
+    pub(super) fn effective_crossfade_secs(&self) -> u32 {
+        if self.crossfade && !self.is_playing_podcast() {
+            self.crossfade_secs.clamp(1, super::CROSSFADE_MAX)
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn set_crossfade(&mut self) {
         // Clear any pre-staged deck on both on and off transitions so turning AutoMix off
         // immediately disarms a queued crossfade instead of firing one stray blend.
         self.clear_staged();
-        self.audio.set_crossfade(if self.crossfade { self.crossfade_secs } else { 0 });
+        self.audio.set_crossfade(self.effective_crossfade_secs());
     }
 
     pub(crate) fn set_gapless(&mut self) {
@@ -1023,6 +1036,22 @@ impl App {
         self.set_crossfade();
         self.audio.set_crossfade_style(self.crossfade_style);
         self.sync_account_mix_prefs();
+    }
+
+    pub(super) fn apply_mix_preset(&mut self, preset: super::MixPreset) {
+        let (style, secs, on_skip) = preset.params();
+        self.crossfade = true;
+        self.crossfade_style = style;
+        self.crossfade_secs = secs.clamp(1, super::CROSSFADE_MAX);
+        self.crossfade_skips = on_skip;
+        self.set_crossfade();
+        self.audio.set_crossfade_style(self.crossfade_style);
+        self.sync_account_mix_prefs();
+    }
+
+    pub(super) fn clear_all_manual_mixes(&mut self) {
+        self.manual_mixes.clear();
+        self.sync_next_mix();
     }
 
     fn alloc_generation(&mut self) -> u64 {
@@ -1787,5 +1816,21 @@ mod tests {
         assert!(parsed["acc-a:ch-1"].enabled);
         assert_eq!(parsed["acc-b:ch-2"].style, crate::audio::CrossfadeStyle::FilterSweep);
         assert!(!parsed["acc-b:ch-2"].enabled);
+    }
+
+    #[test]
+    fn mix_presets_match_expected_params() {
+        for preset in crate::ui::MixPreset::ALL {
+            let (style, secs, on_skip) = preset.params();
+            let prefs = crate::ui::AccountMixPrefs { enabled: true, style, secs, on_skip };
+            assert_eq!(prefs.matching_preset(), Some(preset));
+        }
+        let custom = crate::ui::AccountMixPrefs {
+            enabled: true,
+            style: crate::audio::CrossfadeStyle::FilterSweep,
+            secs: 7,
+            on_skip: false,
+        };
+        assert_eq!(custom.matching_preset(), None);
     }
 }

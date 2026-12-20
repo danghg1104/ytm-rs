@@ -3187,6 +3187,19 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         });
         if app.crossfade {
             divider(ui);
+            let active_preset = app.current_account_mix_prefs().matching_preset();
+            setting_row(ui, tr!("settings-automix-preset"), Some(tr!("settings-automix-preset-desc")), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for preset in super::MixPreset::ALL {
+                        let active = active_preset == Some(preset);
+                        if pill(ui, &preset.label(), None, active).clicked() {
+                            app.apply_mix_preset(preset);
+                        }
+                    }
+                });
+            });
+            divider(ui);
             setting_row_wide(ui, tr!("settings-crossfade-length"), None, SLIDER_W, |ui| {
                 if seconds_slider(ui, &mut app.crossfade_secs, 1..=super::CROSSFADE_MAX, tr!("settings-crossfade-length")).changed() {
                     app.set_crossfade();
@@ -3213,6 +3226,17 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
                 if toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping")).changed() {
                     app.sync_account_mix_prefs();
+                }
+            });
+        }
+        if !app.manual_mixes.is_empty() {
+            divider(ui);
+            let count = app.manual_mixes.len();
+            let desc = tr!("settings-manual-mixes-desc", count = count);
+            setting_row(ui, tr!("settings-manual-mixes"), Some(&desc), |ui| {
+                if pill(ui, tr!("settings-manual-mixes-clear"), Some(icon::X), false).clicked() {
+                    app.clear_all_manual_mixes();
+                    app.toast(tr!("status-manual-mixes-cleared"));
                 }
             });
         }
