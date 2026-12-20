@@ -425,8 +425,14 @@ pub fn is_metered() -> bool {
     false
 }
 
+static MANUAL_POWER_SAVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_manual_power_save(on: bool) {
+    MANUAL_POWER_SAVE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn is_power_save() -> bool {
-    false
+    MANUAL_POWER_SAVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn share_lyric_card(

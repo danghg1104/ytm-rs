@@ -3441,6 +3441,12 @@ fn settings_videos(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
+        setting_row(ui, tr!("settings-battery-saver"), Some(tr!("settings-battery-saver-desc")), |ui| {
+            if toggle(ui, &mut app.battery_saver, tr!("settings-battery-saver")).changed() {
+                crate::media::set_manual_power_save(app.battery_saver);
+            }
+        });
+        divider(ui);
         setting_row(ui, tr!("settings-ambient-light"), Some(tr!("settings-ambient-light-desc")), |ui| {
             toggle(ui, &mut app.ambient_light, tr!("settings-ambient-light"));
         });

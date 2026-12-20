@@ -638,8 +638,14 @@ pub fn is_metered() -> bool {
     NET_METERED.load(Ordering::Relaxed)
 }
 
+static MANUAL_POWER_SAVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_manual_power_save(on: bool) {
+    MANUAL_POWER_SAVE.store(on, Ordering::Relaxed);
+}
+
 pub fn is_power_save() -> bool {
-    POWER_SAVE.load(Ordering::Relaxed)
+    POWER_SAVE.load(Ordering::Relaxed) || MANUAL_POWER_SAVE.load(Ordering::Relaxed)
 }
 
 pub fn take_save_status() -> Option<Result<String, String>> {

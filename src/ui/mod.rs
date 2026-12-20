@@ -834,6 +834,8 @@ pub struct App {
     /// frame, and when it was last looked at.
     video_content: Option<egui::Rect>,
     video_content_at: f64,
+    /// Manual battery saver / low-power mode: disables heavy visual effects, blur animations, and animated covers.
+    battery_saver: bool,
     /// The glow around a video, from its colours.
     ambient_light: bool,
     glow: Option<nowplaying::Glow>,
@@ -1596,6 +1598,7 @@ impl App {
             video_fill: get("video_fill").is_some_and(|v| v == "1"),
             video_content: None,
             video_content_at: 0.0,
+            battery_saver: get("battery_saver").is_some_and(|v| v == "1"),
             ambient_light: get("ambient_light").is_none_or(|v| v == "1"),
             glow: None,
             animated_covers: std::env::var_os("YTM_CANVAS").is_some() || get("animated_covers").is_some_and(|v| v == "1"),
@@ -1958,6 +1961,7 @@ impl App {
         app.audio.set_normalize(app.normalize);
         app.set_gapless();
         app.audio.set_spectrum(false);
+        crate::media::set_manual_power_save(app.battery_saver);
         app.load_account_mix_prefs();
         app.set_crossfade();
         app.audio.set_crossfade_style(app.crossfade_style);
@@ -3419,6 +3423,7 @@ impl App {
         storage.set_string("show_video", b(self.show_video));
         storage.set_string("video_quality", self.video_quality.to_string());
         storage.set_string("video_fill", b(self.video_fill));
+        storage.set_string("battery_saver", b(self.battery_saver));
         storage.set_string("ambient_light", b(self.ambient_light));
         storage.set_string("animated_covers", b(self.animated_covers));
         storage.set_string("hide_search_videos", b(self.hide_search_videos));
