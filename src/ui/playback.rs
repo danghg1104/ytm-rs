@@ -945,9 +945,9 @@ impl App {
     }
 
     pub(crate) fn set_crossfade(&mut self) {
-        if self.crossfade {
-            self.clear_staged();
-        }
+        // Clear any pre-staged deck on both on and off transitions so turning AutoMix off
+        // immediately disarms a queued crossfade instead of firing one stray blend.
+        self.clear_staged();
         self.audio.set_crossfade(if self.crossfade { self.crossfade_secs } else { 0 });
     }
 

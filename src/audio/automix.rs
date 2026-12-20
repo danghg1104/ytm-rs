@@ -680,78 +680,13 @@ pub fn smart_cue_in_from_envelope(levels: &[f32], frame_hz: f32, max_cue_secs: f
     Duration::from_secs_f32(cue_idx as f32 / frame_hz)
 }
 
-/// Analyze an already-buffered intro slice (`max_scan` from start) in a single pass
-/// to compute a Spotify-style smart cue-in offset and incoming BPM/energy past that cue.
-pub fn detect_smart_cue_in(shared: &Arc<Shared>, max_scan: Duration) -> (Duration, Option<TrackMix>) {
-    if max_scan < Duration::from_secs(1) {
-        return (Duration::ZERO, None);
-    }
-    let Ok(decoder) = stream::decoder(shared.clone(), false) else {
-        return (Duration::ZERO, None);
-    };
-    let ch = decoder.channels().get().max(1) as usize;
-    let sr = decoder.sample_rate().get().max(1) as usize;
-    let hop = (sr / 50).max(1) * ch; // 20 ms envelope frames (50 Hz)
-    let max_samples = ((max_scan.as_secs_f64() * sr as f64) as usize).saturating_mul(ch);
-
-    let mut frame_levels = Vec::with_capacity(900);
-    let mut mono = Vec::with_capacity(max_samples / ch + 16);
-    let mut block_sq = 0.0f64;
-    let mut block_count = 0usize;
-    let mut frame_sum = 0.0f32;
-    let mut frame_ch = 0usize;
-    for s in decoder.take(max_samples) {
-        let f = f64::from(s);
-        block_sq += f * f;
-        block_count += 1;
-        if block_count >= hop {
-            frame_levels.push((block_sq / block_count as f64).sqrt() as f32);
-            block_sq = 0.0;
-            block_count = 0;
-        }
-        frame_sum += s;
-        frame_ch += 1;
-        if frame_ch >= ch {
-            mono.push(frame_sum / ch as f32);
-            frame_sum = 0.0;
-            frame_ch = 0;
-        }
-    }
-    if frame_levels.is_empty() {
-        return (Duration::ZERO, None);
-    }
-    let cue = smart_cue_in_from_envelope(&frame_levels, 50.0, max_scan.as_secs_f32());
-    let cue_frame = ((cue.as_secs_f32() * 50.0).round() as usize).min(frame_levels.len());
-    let tail = if frame_levels.len().saturating_sub(cue_frame) >= 45 {
-        &frame_levels[cue_frame..]
-    } else {
-        &frame_levels[..]
-    };
-    let beat = estimate_beatgrid(&mono, sr as u32, &frame_levels, 50.0, 0);
-    let vocal = quick_vocal_density(&mono, sr as u32);
-    let mix = (tail.len() >= 45).then(|| {
-        let mut m = analyze_tail_levels(tail, tail.len() as f32 / 50.0);
-        m.vocal = vocal;
-        if let Some(g) = beat {
-            m.bpm = Some(g.bpm);
-            m.beat = Some(g);
-        }
-        m
-    });
-    (cue, mix)
-}
-
-/// Perform full head-slice analysis (BPM, Camelot key, energy, smart cue-in, vocal ratio & waveform peaks)
-/// from buffered memory without blocking on network downloads.
-pub fn analyze_head_full(shared: &Arc<Shared>, max_scan: Duration) -> Option<TrackAnalysis> {
-    if max_scan < Duration::from_secs(3) {
-        return None;
-    }
+/// Decode up to `max_scan` from the start of a buffered stream into a 50 Hz RMS envelope and mono PCM.
+fn decode_head_slice(shared: &Arc<Shared>, max_scan: Duration) -> Option<(u32, Vec<f32>, Vec<f32>)> {
     let decoder = stream::decoder(shared.clone(), false).ok()?;
     let ch = decoder.channels().get().max(1) as usize;
     let sr = decoder.sample_rate().get().max(1);
     let sr_usize = sr as usize;
-    let hop = (sr_usize / 50).max(1) * ch;
+    let hop = (sr_usize / 50).max(1) * ch; // 20 ms envelope frames (50 Hz)
     let max_samples = ((max_scan.as_secs_f64() * f64::from(sr)) as usize).saturating_mul(ch);
 
     let mut frame_levels = Vec::with_capacity(900);
@@ -777,6 +712,49 @@ pub fn analyze_head_full(shared: &Arc<Shared>, max_scan: Duration) -> Option<Tra
             frame_ch = 0;
         }
     }
+    Some((sr, frame_levels, mono))
+}
+
+/// Analyze an already-buffered intro slice (`max_scan` from start) in a single pass
+/// to compute a Spotify-style smart cue-in offset and incoming BPM/energy past that cue.
+pub fn detect_smart_cue_in(shared: &Arc<Shared>, max_scan: Duration) -> (Duration, Option<TrackMix>) {
+    if max_scan < Duration::from_secs(1) {
+        return (Duration::ZERO, None);
+    }
+    let Some((sr, frame_levels, mono)) = decode_head_slice(shared, max_scan) else {
+        return (Duration::ZERO, None);
+    };
+    if frame_levels.is_empty() {
+        return (Duration::ZERO, None);
+    }
+    let cue = smart_cue_in_from_envelope(&frame_levels, 50.0, max_scan.as_secs_f32());
+    let cue_frame = ((cue.as_secs_f32() * 50.0).round() as usize).min(frame_levels.len());
+    let tail = if frame_levels.len().saturating_sub(cue_frame) >= 45 {
+        &frame_levels[cue_frame..]
+    } else {
+        &frame_levels[..]
+    };
+    let beat = estimate_beatgrid(&mono, sr, &frame_levels, 50.0, 0);
+    let vocal = quick_vocal_density(&mono, sr);
+    let mix = (tail.len() >= 45).then(|| {
+        let mut m = analyze_tail_levels(tail, tail.len() as f32 / 50.0);
+        m.vocal = vocal;
+        if let Some(g) = beat {
+            m.bpm = Some(g.bpm);
+            m.beat = Some(g);
+        }
+        m
+    });
+    (cue, mix)
+}
+
+/// Perform full head-slice analysis (BPM, Camelot key, energy, smart cue-in, vocal ratio & waveform peaks)
+/// from buffered memory without blocking on network downloads.
+pub fn analyze_head_full(shared: &Arc<Shared>, max_scan: Duration) -> Option<TrackAnalysis> {
+    if max_scan < Duration::from_secs(3) {
+        return None;
+    }
+    let (sr, frame_levels, mono) = decode_head_slice(shared, max_scan)?;
     if frame_levels.len() < 45 {
         return None;
     }

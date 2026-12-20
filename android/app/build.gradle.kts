@@ -20,7 +20,15 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Load native libs directly from APK without double-copying to /data on install.
+            useLegacyPackaging = false
         }
     }
 

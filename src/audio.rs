@@ -2550,9 +2550,15 @@ fn run(
                 status.playing.store(true, Ordering::Relaxed);
                 let _ = events.send(AudioEvent::Started { generation });
                 wake();
-                if !s.feed && at.is_zero() {
-                    let (ev_bg, s_bg) = (events.clone(), s.clone());
+                if !s.feed
+                    && at.is_zero()
+                    && (status.crossfade_ms.load(Ordering::Relaxed) > 0 || current_next_mix.is_some())
+                {
+                    let (ev_bg, s_bg, st_bg) = (events.clone(), s.clone(), status.clone());
                     std::thread::spawn(move || {
+                        if st_bg.wanted_gen.load(Ordering::Relaxed) != generation {
+                            return;
+                        }
                         let avail = s_bg.head_in_memory().saturating_sub(LEAD_MARGIN).min(Duration::from_secs(32));
                         if avail >= Duration::from_secs(4)
                             && let Some(analysis) = automix::analyze_head_full(&s_bg, avail)
@@ -3149,7 +3155,7 @@ fn run(
             // Where its music ends is looked for a while before, once it's all here: a
             // second decoder then never waits on (or steers) the download. (Long mixes,
             // never kept whole, end as before.)
-            if (fades || !shared.as_ref().is_some_and(|s| s.feed))
+            if fades
                 && tail.is_none()
                 && let (Some(d), Some(s)) = (length, &shared)
                 && pos + TAIL * 2 >= d
