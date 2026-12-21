@@ -958,6 +958,7 @@ static LIGHT_FACE: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(||
 static EXTRA_BOLD: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("extrabold".into()));
 static DISPLAY: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("display".into()));
 static DISPLAY_ITALIC: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("display-italic".into()));
+static MASTHEAD: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("masthead".into()));
 static ICONS: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("icons".into()));
 
 pub fn semibold(size: f32) -> FontId {
@@ -989,6 +990,10 @@ pub fn display(size: f32) -> FontId {
 /// Editorial serif italic face (Playfair Display Italic, full Vietnamese glyph coverage).
 pub fn display_italic(size: f32) -> FontId {
     FontId::new(size, DISPLAY_ITALIC.clone())
+}
+/// High-contrast Didone masthead face (Bodoni Moda ExtraBold, Latin editorial display).
+pub fn masthead(size: f32) -> FontId {
+    FontId::new(size, MASTHEAD.clone())
 }
 pub fn icon_font(size: f32) -> FontId {
     FontId::new(size, ICONS.clone())
@@ -1067,6 +1072,7 @@ const INTER: [&[u8]; 5] = [
 const LUCIDE: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
 const PLAYFAIR_BOLD: &[u8] = include_bytes!("../assets/fonts/PlayfairDisplay-Bold.ttf");
 const PLAYFAIR_ITALIC: &[u8] = include_bytes!("../assets/fonts/PlayfairDisplay-Italic.ttf");
+const BODONI_EXTRABOLD: &[u8] = include_bytes!("../assets/fonts/BodoniModa-ExtraBold.ttf");
 
 /// Lyric typefaces used by theme presets (all SIL OFL 1.1), as static
 /// regular / semibold / bold instances. They cover Latin only (their upstream has no
@@ -1771,10 +1777,11 @@ pub fn install_fonts(ctx: &egui::Context, ui_font: &str, others: &[&str]) {
             defs.families.insert(FontFamily::Name(format!("{slot}-{w}").into()), inter);
         }
     }
-    // Editorial display serif families (Playfair Display Bold & Italic with full Vietnamese coverage).
+    // Editorial display serif families (Playfair Display Bold & Italic + Bodoni Moda ExtraBold masthead).
     for (fam, data_key, bytes, fallback_key) in [
         ("display", "playfair-bold", PLAYFAIR_BOLD, "inter-2"),
         ("display-italic", "playfair-italic", PLAYFAIR_ITALIC, "inter-0"),
+        ("masthead", "bodoni-extrabold", BODONI_EXTRABOLD, "playfair-bold"),
     ] {
         defs.font_data.insert(data_key.to_owned(), Arc::new(FontData::from_static(bytes)));
         let mut chain = vec![data_key.to_owned()];
