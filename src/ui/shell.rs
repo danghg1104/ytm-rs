@@ -291,7 +291,31 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
             },
         );
     } else if mode == BgMode::Solid {
-        // Plain colour: nothing over it.
+        // Light solid editorial pages use the real scanned torn-margin archival paper backdrop.
+        if light {
+            let id = egui::Id::unique("dansic-page-paper-bg-tex");
+            let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+                let bytes = include_bytes!("../../assets/themes/dansic/page_paper_bg.jpg");
+                let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+                let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                let handle = ui.ctx().load_texture("dansic-page-paper-bg", color, egui::TextureOptions::LINEAR);
+                ui.ctx().data_mut(|d| d.insert_temp(id, handle.clone()));
+                Some(handle)
+            });
+            if let Some(tex) = tex {
+                let img_aspect = 720.0 / 1280.0;
+                let box_aspect = screen.width() / screen.height().max(1.0);
+                let (u_span, v_span) = if img_aspect > box_aspect {
+                    ((box_aspect / img_aspect).clamp(0.1, 1.0), 1.0)
+                } else {
+                    (1.0, (img_aspect / box_aspect).clamp(0.1, 1.0))
+                };
+                let u0 = (1.0 - u_span) * 0.5;
+                let v0 = (1.0 - v_span) * 0.5;
+                let uv = Rect::from_min_max(pos2(u0, v0), pos2(u0 + u_span, v0 + v_span));
+                painter.image(tex.id(), screen, uv, Color32::WHITE);
+            }
+        }
     } else {
         vgradient(&painter, screen, theme::with_alpha(app.accent_color(), 0.18 * dim / 0.5), look.solid());
     }

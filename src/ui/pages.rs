@@ -803,13 +803,19 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     let narrow = w < 520.0;
     let h = if narrow { 344.0 } else { 360.0 };
     let (slot, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    // Bleed edge-to-edge on mobile portrait while keeping inner shelf margins intact.
+    // Bleed edge-to-edge on mobile portrait using the viewport rect so the scroll-bar inset never leaves a right gap.
+    let screen = ui.ctx().content_rect();
     let rect = if narrow {
-        Rect::from_min_max(pos2(slot.left() - 12.0, slot.top() - 10.0), pos2(slot.right() + 12.0, slot.bottom()))
+        Rect::from_min_max(pos2(screen.left(), slot.top() - 10.0), pos2(screen.right(), slot.bottom()))
     } else {
         slot
     };
-    let p = ui.painter().with_clip_rect(rect);
+    let clip = if narrow {
+        ui.clip_rect().with_min_x(screen.left()).with_max_x(screen.right()).with_min_y(screen.top())
+    } else {
+        rect
+    };
+    let p = ui.painter().with_clip_rect(rect.intersect(clip));
 
     let light = theme::light();
     let bg = if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() };
@@ -819,7 +825,7 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-home-hero", DANSIC_HOME_HERO) {
         let zoom = 1.0 + (m.art_scale - 1.0).max(0.0) * 0.35;
         let uv = cover_uv(860.0 / 1147.0, rect.width() / rect.height().max(1.0), 0.14 + scroll_p * 0.12, zoom);
-        egui::Image::from_texture(&tex).uv(uv).paint_at(ui, rect);
+        p.image(tex.id(), rect, uv, Color32::WHITE);
     }
     if light {
         let opaque = bg;
@@ -946,7 +952,7 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui) {
     let panel_left = disc_c.x + disc_r * 0.58;
     let panel_r = Rect::from_min_max(pos2(panel_left, full.top()), pos2(full.right(), full.bottom()));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
-        let uv = cover_uv(760.0 / 428.0, panel_r.width() / panel_r.height().max(1.0), 0.5, 1.08);
+        let uv = cover_uv(760.0 / 428.0, panel_r.width() / panel_r.height().max(1.0), 0.5, 1.24);
         egui::Image::from_texture(&tex).uv(uv).corner_radius(6.0).paint_at(ui, panel_r);
     } else {
         p.rect_filled(panel_r, 8.0, Color32::from_rgb(20, 19, 22));
@@ -964,9 +970,9 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui) {
     }
 
     let play_d = 38.0;
-    let play_c = pos2(panel_r.right() - play_d * 0.5 - 16.0, panel_r.center().y);
+    let play_c = pos2(panel_r.right() - play_d * 0.5 - 20.0, panel_r.center().y);
     let play_r = Rect::from_center_size(play_c, Vec2::splat(play_d));
-    let text_left = panel_r.left() + 18.0;
+    let text_left = panel_r.left() + 30.0;
     let text_w = (play_r.left() - text_left - 8.0).max(40.0);
     let mut tj = egui::text::LayoutJob::simple(title, theme::display(if narrow { 16.0 } else { 19.0 }), Color32::from_rgb(246, 241, 232), text_w);
     tj.wrap.max_rows = 1;
