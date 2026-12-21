@@ -1421,6 +1421,39 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     let brightness = fs.brightness.unwrap_or(cs.brightness);
     let tint = Color32::from_gray((brightness.clamp(0.1, 1.0) * 255.0) as u8);
+    let hold_focus_id = egui::Id::unique("vinyl-hold-focus");
+    let hold_t = if cs.shape == Shape::Record && !mix_active && !crate::media::is_power_save() {
+        let ptr_down = ui.input(|i| {
+            i.pointer.primary_down()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| p.distance(art.center()) <= art.width() * 0.5)
+        });
+        let held = ui.ctx().data(|d| d.get_temp::<f64>(hold_focus_id));
+        let focus_active = match (ptr_down, held) {
+            (true, Some(since)) => now - since >= 0.22,
+            (true, None) => {
+                ui.ctx().data_mut(|d| d.insert_temp(hold_focus_id, now));
+                false
+            }
+            (false, _) => {
+                ui.ctx().data_mut(|d| d.remove::<f64>(hold_focus_id));
+                false
+            }
+        };
+        if ptr_down && !app.window_hidden {
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+        }
+        theme::anim_bool(ui.ctx(), "vinyl-focus-veil", focus_active, 0.28)
+    } else {
+        0.0
+    };
+    if hold_t > 0.01 {
+        let screen = ui.ctx().content_rect();
+        ui.painter()
+            .with_clip_rect(screen)
+            .rect_filled(screen, 0.0, theme::shade(0.72 * hold_t));
+    }
     if mix_active
         && let (Some(mix_p), Some(prev_thumbs)) = (app.audio.status.mix_progress(), app.mix_from_thumbs.as_deref())
     {
@@ -1441,7 +1474,20 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             if shadow_a > 0.0 {
                 widgets::soft_shadow(&mui, r, card_rad.min(255.0), cs.shadow_blur * 0.7, (shadow_a * card.alpha).min(1.0));
             }
+            if round {
+                // Dual-deck vinyl choreography: subtle glowing rim during crossfade.
+                let rim_c = if is_in {
+                    theme::with_alpha(app.accent_color(), 0.48 * card.alpha)
+                } else {
+                    theme::with_alpha(Color32::from_rgb(242, 184, 75), 0.30 * card.alpha)
+                };
+                mui.painter().circle_stroke(card.center, card.side * 0.5 + 2.5, egui::Stroke::new(2.0, rim_c));
+            }
             widgets::paint_cover_px(&mui, r, thumbs, card_rad, card.alpha, card_px);
+            if round {
+                mui.painter().circle_filled(card.center, card.side * 0.08, theme::shade(0.35 * card.alpha));
+                mui.painter().circle_filled(card.center, card.side * 0.022, Color32::from_rgb(10, 10, 12));
+            }
             if is_in {
                 mui.painter().rect_stroke(
                     r,
@@ -1452,16 +1498,43 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             }
         }
     } else if round {
-        if cs.shape == Shape::Record && (app.playing() || cs.spin_when_paused) {
-            // Real time since the last frame: egui's smoothed estimate makes uneven frames step.
+        let power_save = crate::media::is_power_save();
+        if cs.shape == Shape::Record {
             let last_id = egui::Id::unique("record-last-frame");
+            let vel_id = egui::Id::unique("record-velocity");
             let dt = (now - ui.ctx().data(|d| d.get_temp::<f64>(last_id)).unwrap_or(now)).clamp(0.0, 0.1);
             ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
-            app.record_angle = (app.record_angle + dt * std::f64::consts::TAU / cs.spin_secs.max(4.0) as f64) % std::f64::consts::TAU;
-            // At the usual 30 fps a huge disc's edge visibly steps, and paused nothing would draw it at all.
-            if !app.window_hidden {
-                super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+            let target_vel = if app.playing() || cs.spin_when_paused { 1.0 } else { 0.0 };
+            let prev_vel = ui.ctx().data(|d| d.get_temp::<f64>(vel_id)).unwrap_or(target_vel);
+            let vel = if power_save {
+                target_vel
+            } else {
+                step_vinyl_velocity(prev_vel, target_vel, dt)
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(vel_id, vel));
+            if vel > 0.005 {
+                app.record_angle = (app.record_angle + dt * vel * std::f64::consts::TAU / cs.spin_secs.max(4.0) as f64) % std::f64::consts::TAU;
+                if !app.window_hidden && !power_save {
+                    super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+                }
             }
+        }
+        if cs.shape == Shape::Record && app.playing() && !power_save {
+            // Subtle beat-pulse kintsugi/cobalt halo reacting directly to live PCM level (zero FFT).
+            let lvl = app.audio.status.level().clamp(0.0, 1.0);
+            let base_r = side * 0.5;
+            let p = ui.painter();
+            let halo_a = (0.14 + 0.34 * lvl) * (1.0 + 0.35 * hold_t);
+            p.circle_stroke(
+                art.center(),
+                base_r + 3.0 + lvl * 9.0,
+                egui::Stroke::new(2.0 + lvl * 1.5, theme::with_alpha(app.accent_color(), halo_a)),
+            );
+            p.circle_stroke(
+                art.center(),
+                base_r + 1.5 + lvl * 3.5,
+                egui::Stroke::new(1.0, theme::with_alpha(Color32::from_rgb(242, 184, 75), 0.16 + 0.28 * lvl)),
+            );
         }
         let angle = if cs.shape == Shape::Record { app.record_angle as f32 } else { 0.0 };
         widgets::paint_disc(ui, art.center(), side / 2.0, &track.thumbs, angle, tint, px);
@@ -3102,6 +3175,14 @@ fn mini_text(ui: &mut Ui, text: &str, on: bool, tip: &str) -> egui::Response {
     resp
 }
 
+/// Smooth turntable inertia: faster spin-up on Play, gentler friction coast-down on Pause.
+fn step_vinyl_velocity(vel: f64, target: f64, dt: f64) -> f64 {
+    let dt = dt.clamp(0.0, 0.1);
+    let rate = if target > vel { 3.2 } else { 1.6 };
+    let next = vel + (target - vel) * (1.0 - (-rate * dt).exp());
+    if (next - target).abs() < 0.004 { target } else { next.clamp(0.0, 1.0) }
+}
+
 /// Outgoing and incoming card geometry for Spotify-style side-by-side cover mix transitions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MixCardFrame {
@@ -3287,5 +3368,17 @@ mod tests {
         assert_eq!(in1.center, center);
         assert!((in1.side - side).abs() < 1e-3);
         assert!((in1.alpha - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn vinyl_inertia_ramps_smoothly() {
+        let up = super::step_vinyl_velocity(0.0, 1.0, 0.05);
+        assert!(up > 0.1 && up < 0.3, "expected smooth spin-up, got {up}");
+        let down = super::step_vinyl_velocity(1.0, 0.0, 0.05);
+        assert!(down > 0.85 && down < 0.98, "expected gentler coast-down, got {down}");
+        // Clamps oversized dt safely and snaps tiny residuals to target.
+        let big_dt = super::step_vinyl_velocity(0.0, 1.0, 10.0);
+        assert!(big_dt < 0.5);
+        assert_eq!(super::step_vinyl_velocity(0.002, 0.0, 0.05), 0.0);
     }
 }

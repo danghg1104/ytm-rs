@@ -707,13 +707,13 @@ fn logo_name(ui: &mut Ui, logo: &crate::preset::TopBarLook, accent: Color32) -> 
     let c = if logo.logo_color.is_empty() { theme::text() } else { crate::preset::paint(&logo.logo_color, accent) };
     ui.spacing_mut().item_spacing.x = 0.0;
     if !logo.logo_color2.is_empty() {
-        let r1 = ui.label(egui::RichText::new("Dan").font(theme::bold(17.0)).color(c)).rect;
+        let r1 = ui.label(egui::RichText::new("DAN").font(theme::bold(17.0)).color(c)).rect;
         // The second colour is for dark pages.
         let last_color = if theme::light() { theme::text() } else { crate::preset::paint(&logo.logo_color2, accent) };
-        let r2 = ui.label(egui::RichText::new("sic").font(theme::bold(17.0)).color(last_color)).rect;
+        let r2 = ui.label(egui::RichText::new("SIC").font(theme::bold(17.0)).color(last_color)).rect;
         r1.union(r2)
     } else {
-        ui.label(egui::RichText::new("Dansic").font(theme::bold(17.0)).color(c)).rect
+        ui.label(egui::RichText::new("DANSIC").font(theme::bold(17.0)).color(c)).rect
     }
 }
 
@@ -760,7 +760,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         }
         let logo = app.look().app.top_bar.clone();
         let text_r = if logo.logo_text.is_empty() {
-            ui.label(egui::RichText::new("Dansic").font(theme::bold(20.0)).color(theme::text())).rect
+            ui.label(egui::RichText::new("DANSIC").font(theme::bold(20.0)).color(theme::text())).rect
         } else {
             logo_name(ui, &logo, app.accent_color())
         };
@@ -1109,14 +1109,28 @@ pub fn mobile_nav_bar(app: &mut App, ui: &mut Ui) {
     for (i, (glyph, label, page, selected)) in items.into_iter().enumerate() {
         let rect = Rect::from_min_size(pos2(full.left() + i as f32 * col_w, full.top()), vec2(col_w, full.height()));
         let resp = ui.interact(rect, ui.scope_id().with(("mobile-nav", i)), Sense::click());
-        let fg = if selected { theme::text() } else { theme::text_dim() };
-        icon_at(ui, pos2(rect.center().x, rect.center().y - 8.0), glyph, 20.0, fg);
+        let fg = if selected {
+            if theme::light() { Color32::WHITE } else { app.accent_color() }
+        } else {
+            theme::text_dim()
+        };
+        if selected {
+            let pill_r = Rect::from_center_size(pos2(rect.center().x, rect.center().y - 8.0), vec2(44.0, 26.0));
+            let fill = if theme::light() {
+                app.accent_color()
+            } else {
+                theme::with_alpha(app.accent_color(), 0.22)
+            };
+            ui.painter().rect_filled(pill_r, 13.0, fill);
+        }
+        icon_at(ui, pos2(rect.center().x, rect.center().y - 8.0), glyph, 19.0, fg);
+        let label_fg = if selected { theme::text() } else { theme::text_dim() };
         ui.painter().text(
             pos2(rect.center().x, rect.center().y + 13.0),
             Align2::CENTER_CENTER,
             label,
             if selected { theme::semibold(11.0) } else { theme::regular(11.0) },
-            fg,
+            label_fg,
         );
         if resp.clicked() {
             go_to = Some(page);
@@ -2150,6 +2164,31 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let b = &look.background;
         let screen = ui.ctx().content_rect();
         bg.paint(&ui.painter().with_clip_rect(full), screen, crate::shader::Params { time: 0.0, blend: 1.0, intensity: 0.0, saturation: b.saturation, dim: chrome.bar_cover_alpha, scale: b.scale, contrast: 1.0, dither: b.dither, rotate: 0.0, alpha: 1.0 });
+    }
+
+    // Subtle live audio waveform accent running behind the mini player controls (zero-FFT: driven by PCM level).
+    if playing
+        && !app.np_open
+        && track.is_some()
+        && !crate::media::is_power_save()
+    {
+        let lvl = status.level().clamp(0.0, 1.0);
+        let wave_w = (full.width() * 0.42).clamp(96.0, 260.0);
+        let start_x = full.center().x - wave_w * 0.5;
+        let bars = 28usize;
+        let step = wave_w / bars as f32;
+        let bar_c = theme::with_alpha(progress_color, 0.28);
+        let painter = ui.painter().with_clip_rect(full);
+        for i in 0..bars {
+            let u = i as f32 / (bars - 1) as f32;
+            let env = (std::f32::consts::PI * u).sin();
+            let ripple = (now as f32 * 5.2 + i as f32 * 0.65).sin().abs();
+            let h = (2.0 + (lvl * 22.0 + 4.0) * env * (0.35 + 0.65 * ripple)).min(full.height() * 0.42);
+            let x = start_x + i as f32 * step;
+            let r = Rect::from_center_size(pos2(x + step * 0.5, full.bottom() - h * 0.5 - 4.0), vec2((step * 0.45).max(1.5), h));
+            painter.rect_filled(r, 1.5, bar_c);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
 
     // Progress line along the top edge; thickens with a knob on hover.

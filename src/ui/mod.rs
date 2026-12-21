@@ -1707,9 +1707,11 @@ impl App {
                 .ok()
                 .or_else(|| get("default_theme").filter(|v| v == "1").map(|_| "classic".to_owned()))
                 .or_else(|| {
-                    // Activate the peaceful Christmas edition theme once for existing and fresh installs unless user already switched themes after this rollout.
-                    if get("christmas_2026_applied").is_none() && get("theme").is_none_or(|v| v == crate::preset::DEFAULT_ID) {
-                        Some("christmas".to_owned())
+                    // Activate the DANSIC Editorial theme once for fresh/default/prior-holiday installs unless the user switches themes afterwards.
+                    if get("dansic_editorial_applied").is_none()
+                        && get("theme").is_none_or(|v| v == crate::preset::DEFAULT_ID || v == "christmas")
+                    {
+                        Some("dansic".to_owned())
                     } else {
                         None
                     }
@@ -3508,6 +3510,7 @@ impl App {
         if std::env::var_os("YTM_THEME").is_none() {
             storage.set_string("theme", self.theme_id.clone());
             storage.set_string("christmas_2026_applied", "1".to_owned());
+            storage.set_string("dansic_editorial_applied", "1".to_owned());
         }
         if dev_var("YTM_FONT").is_none() {
             storage.set_string("font", theme::font_choice());

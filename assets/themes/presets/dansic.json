@@ -1,0 +1,61 @@
+{
+  "id": "dansic",
+  "name": "DANSIC Editorial",
+  "creators": ["DANSIC"],
+  "blurb": "Radical editorial collage: archival cream paper, deep ink black, cobalt blue accents, burnt orange rhythm lines, and a living spinning vinyl.",
+  "source": "DANSIC Studio Edition",
+  "accent": "#1d4ed8",
+  "background": {
+    "mode": "kawarp",
+    "solid": "#111013",
+    "solid_light": "#efe8db",
+    "np_dim": 0.68,
+    "page_dim": 0.36,
+    "scrim": 0.38,
+    "overlays": [
+      { "color": "#1d4ed8", "alpha": 0.18, "x": 0.78, "y": 0.22, "rx": 0.48, "ry": 0.36 },
+      { "color": "#d94f21", "alpha": 0.11, "x": 0.18, "y": 0.86, "rx": 0.42, "ry": 0.30 }
+    ]
+  },
+  "lyrics": {
+    "rem": 16,
+    "glow_color": "#60a5fa",
+    "glow_alpha": 0.26,
+    "opacity_transition": { "secs": 0.195 },
+    "blur_transition": { "secs": 0.35 }
+  },
+  "cover": {
+    "shape": "record",
+    "spin_secs": 24,
+    "spin_when_paused": false,
+    "record_details": true,
+    "shadow": 0.6,
+    "shadow_blur": 56
+  },
+  "now_playing": {
+    "title_align": "left",
+    "title_px": 28,
+    "artist_px": 17
+  },
+  "chrome": {
+    "player_bar": "floating",
+    "bar_height": 84,
+    "bar_radius": 18,
+    "bar_margin": [12, 12],
+    "bar_color": "#141414",
+    "bar_border_alpha": 0.14,
+    "progress_color": "#d94f21"
+  },
+  "app": {
+    "page_bg": "same",
+    "sidebar": "glass",
+    "bar_alpha": 0.9,
+    "card_radius": 12,
+    "thumb_radius": 8,
+    "panel_radius": 14,
+    "search_radius": 20,
+    "text_dim": "#b8b4aa",
+    "page_wash": [0.16, 220],
+    "page_wash_color": "#1d4ed8"
+  }
+}

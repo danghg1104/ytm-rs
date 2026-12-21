@@ -2211,4 +2211,14 @@ mod tests {
         assert!(p.background.festive);
         assert!(cover(&p.id).is_some());
     }
+
+    #[test]
+    fn dansic_editorial_preset_is_complete_with_vinyl_cover() {
+        let p = get("dansic");
+        assert_eq!(p.id, "dansic");
+        assert!(p.cover.shape == Shape::Record);
+        assert_eq!(p.chrome.progress_color, "#d94f21");
+        assert!(!p.background.festive);
+        assert!(cover(&p.id).is_some());
+    }
 }

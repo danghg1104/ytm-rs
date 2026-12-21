@@ -657,7 +657,116 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
 
 // ------------------------------------------------------------------ home
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeroMotion {
+    art_scale: f32,
+    paper_shift: f32,
+    vinyl_reveal: f32,
+    drift_y: f32,
+}
+
+fn hero_motion(scroll_p: f32) -> HeroMotion {
+    let p = scroll_p.clamp(0.0, 1.0);
+    HeroMotion {
+        art_scale: 1.0 + 0.08 * (p / 0.2).clamp(0.0, 1.0),
+        paper_shift: (p - 0.15).clamp(0.0, 0.85) * 18.0,
+        vinyl_reveal: ((p - 0.45) / 0.40).clamp(0.0, 1.0),
+        drift_y: -p * 22.0,
+    }
+}
+
+fn dansic_hero_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique("dansic-editorial-hero-tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let bytes = crate::preset::cover("dansic")?;
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let tex = ctx.load_texture("dansic-editorial-hero", color, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
+    let power_save = crate::media::is_power_save();
+    let scroll_p = if power_save { 0.0 } else { (app.page_scrolled / 260.0).clamp(0.0, 1.0) };
+    let m = hero_motion(scroll_p);
+    let w = ui.available_width();
+    let narrow = w < 480.0;
+    let h = if narrow { 132.0 } else { 156.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let p = ui.painter().with_clip_rect(rect);
+
+    let light = theme::light();
+    let bg = if light { Color32::from_rgb(239, 232, 219) } else { Color32::from_rgb(17, 16, 19) };
+    let ink = if light { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(245, 240, 230) };
+    let sub_ink = if light { Color32::from_rgb(84, 78, 70) } else { Color32::from_rgb(184, 180, 170) };
+    let cobalt = Color32::from_rgb(29, 78, 216);
+    let orange = Color32::from_rgb(217, 79, 33);
+
+    p.rect_filled(rect, 14.0, bg);
+    p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.14)), egui::StrokeKind::Inside);
+
+    // Back torn-paper orange accent slip shifting in parallax as the user scrolls.
+    let slip = Rect::from_min_max(
+        pos2(rect.left() + rect.width() * 0.56 - m.paper_shift * 0.65, rect.top() + 18.0 + m.drift_y * 0.35),
+        pos2(rect.right() - 10.0, rect.bottom() - 12.0 + m.drift_y * 0.25),
+    );
+    p.rect_filled(slip, 8.0, theme::with_alpha(orange, if light { 0.85 } else { 0.55 }));
+
+    // Emerging vinyl record behind the statue artwork (60-80% scroll reveals it).
+    let art_side = (h - 22.0) * m.art_scale.min(1.08);
+    let art_cx = rect.right() - art_side * 0.5 - if narrow { 22.0 } else { 46.0 };
+    let art_cy = rect.center().y + m.drift_y * 0.5;
+    let disc_r = art_side * 0.46;
+    let disc_cx = art_cx - disc_r * (0.25 + 0.65 * m.vinyl_reveal);
+    let disc_center = pos2(disc_cx, art_cy);
+    p.circle_filled(disc_center, disc_r, Color32::from_rgb(18, 18, 20));
+    p.circle_stroke(disc_center, disc_r * 0.78, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)));
+    p.circle_stroke(disc_center, disc_r * 0.58, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.12)));
+    p.circle_filled(disc_center, disc_r * 0.26, orange);
+    p.circle_filled(disc_center, disc_r * 0.08, Color32::from_rgb(18, 18, 20));
+
+    // Statue × Vinyl collage artwork card rising with subtle scroll scale.
+    let art_rect = Rect::from_center_size(pos2(art_cx, art_cy), Vec2::splat(art_side));
+    p.rect_filled(art_rect.translate(vec2(3.0, 4.0)), 10.0, theme::shade(0.32));
+    if let Some(tex) = dansic_hero_texture(ui.ctx()) {
+        egui::Image::from_texture(&tex).corner_radius(10.0).paint_at(ui, art_rect);
+    }
+    p.rect_stroke(art_rect, 10.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.2)), egui::StrokeKind::Inside);
+
+    // Cobalt blue editorial tape accent moving in opposite parallax.
+    let tape = Rect::from_min_size(
+        pos2(art_rect.left() - 16.0 - m.paper_shift * 0.4, rect.top() + 14.0 - m.drift_y * 0.2),
+        vec2(48.0, 14.0),
+    );
+    p.rect_filled(tape, 2.0, theme::with_alpha(cobalt, 0.94));
+
+    // Left editorial typography column.
+    let tx = rect.left() + if narrow { 16.0 } else { 22.0 };
+    let ty = rect.top() + if narrow { 18.0 } else { 24.0 } + m.drift_y * 0.25;
+    p.text(pos2(tx, ty), Align2::LEFT_TOP, "ISSUE 012 · EDITORIAL", theme::semibold(10.0), cobalt);
+    p.text(
+        pos2(tx, ty + 16.0),
+        Align2::LEFT_TOP,
+        "DANSIC",
+        theme::bold(if narrow { 28.0 } else { 36.0 }),
+        ink,
+    );
+    p.text(
+        pos2(tx, ty + if narrow { 50.0 } else { 60.0 }),
+        Align2::LEFT_TOP,
+        "The sound has a shape.",
+        theme::regular(if narrow { 12.0 } else { 13.5 }),
+        sub_ink,
+    );
+    ui.add_space(10.0);
+}
+
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
+    dansic_editorial_hero(app, ui);
     if let Some(h) = &app.home
         && !h.chips.is_empty()
     {
@@ -6544,5 +6653,23 @@ mod setting_row_tests {
         assert!(settled_h < 150.0, "row height grew unexpectedly: {heights:?}");
         assert!((heights[2] - settled_h).abs() < 0.1, "row height drifted: {heights:?}");
         assert!((btn_ys[2] - settled_y).abs() < 0.1, "control drifted down: {btn_ys:?}");
+    }
+
+    #[test]
+    fn hero_motion_progresses_and_clamps_cleanly() {
+        let m0 = super::hero_motion(-1.0);
+        assert_eq!(m0.art_scale, 1.0);
+        assert_eq!(m0.paper_shift, 0.0);
+        assert_eq!(m0.vinyl_reveal, 0.0);
+        assert_eq!(m0.drift_y, 0.0);
+
+        let mid = super::hero_motion(0.65);
+        assert!((mid.art_scale - 1.08).abs() < 1e-4);
+        assert!(mid.paper_shift > 0.0);
+        assert!(mid.vinyl_reveal > 0.4 && mid.vinyl_reveal < 0.6);
+
+        let m1 = super::hero_motion(2.0);
+        assert!((m1.vinyl_reveal - 1.0).abs() < 1e-4);
+        assert!((m1.drift_y + 22.0).abs() < 1e-4);
     }
 }
