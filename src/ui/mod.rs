@@ -3016,7 +3016,7 @@ impl eframe::App for App {
             egui::Panel::bottom("mobile_nav")
                 .resizable(false)
                 .exact_size(58.0)
-                .frame(egui::Frame::new().fill(theme::panel(0.92)))
+                .frame(egui::Frame::new().fill(theme::with_alpha(look.solid(), 0.97)))
                 .show_separator_line(false)
                 .show(ui, |ui| shell::mobile_nav_bar(self, ui));
         }

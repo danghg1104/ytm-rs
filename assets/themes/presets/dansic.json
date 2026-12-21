@@ -47,15 +47,17 @@
     "progress_color": "#d94f21"
   },
   "app": {
-    "page_bg": "same",
+    "page_bg": "solid",
     "sidebar": "glass",
     "bar_alpha": 0.9,
     "card_radius": 12,
     "thumb_radius": 8,
     "panel_radius": 14,
     "search_radius": 20,
+    "chip": "accent",
+    "chip_radius": 999,
     "text_dim": "#b8b4aa",
-    "page_wash": [0.06, 200],
+    "page_wash": [0.0, 200],
     "page_wash_color": "#1d4ed8"
   }
 }

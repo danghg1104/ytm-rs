@@ -799,26 +799,56 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
     let m = hero_motion(scroll_p);
     let w = ui.available_width();
     let narrow = w < 520.0;
-    let h = if narrow { 236.0 } else { 296.0 };
+    let h = if narrow { 258.0 } else { 306.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
 
     let light = theme::light();
-    let bg = if light { Color32::from_rgb(239, 232, 219) } else { Color32::from_rgb(24, 22, 26) };
+    let bg = if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() };
     let ink = if light { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(246, 241, 232) };
     let sub_ink = if light { Color32::from_rgb(66, 60, 52) } else { Color32::from_rgb(214, 208, 198) };
 
-    p.rect_filled(rect, 16.0, bg);
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-home-hero", DANSIC_HOME_HERO) {
         let zoom = 1.0 + (m.art_scale - 1.0).max(0.0) * 0.45;
         let uv = cover_uv(860.0 / 645.0, rect.width() / rect.height().max(1.0), 0.35 + scroll_p * 0.16, zoom);
-        egui::Image::from_texture(&tex).uv(uv).corner_radius(16.0).paint_at(ui, rect);
+        egui::Image::from_texture(&tex).uv(uv).corner_radius(12.0).paint_at(ui, rect);
     }
-    if !light {
+    if light {
+        // Seamless archival-cream edge fade so the hero reads as one living magazine page, not a boxed postcard.
+        let opaque = bg;
+        let soft = theme::with_alpha(bg, 0.0);
+        let mut left_fade = egui::Mesh::default();
+        let xl = rect.left() + rect.width() * 0.12;
+        left_fade.colored_vertex(rect.left_top(), opaque);
+        left_fade.colored_vertex(rect.left_bottom(), opaque);
+        left_fade.colored_vertex(pos2(xl, rect.top()), soft);
+        left_fade.colored_vertex(pos2(xl, rect.bottom()), soft);
+        left_fade.add_triangle(0, 1, 2);
+        left_fade.add_triangle(1, 3, 2);
+        p.add(egui::Shape::mesh(left_fade));
+        let mut bot_fade = egui::Mesh::default();
+        let yb = rect.bottom() - rect.height() * 0.18;
+        bot_fade.colored_vertex(pos2(rect.left(), yb), soft);
+        bot_fade.colored_vertex(pos2(rect.right(), yb), soft);
+        bot_fade.colored_vertex(rect.left_bottom(), opaque);
+        bot_fade.colored_vertex(rect.right_bottom(), opaque);
+        bot_fade.add_triangle(0, 1, 2);
+        bot_fade.add_triangle(1, 3, 2);
+        p.add(egui::Shape::mesh(bot_fade));
+        let mut top_fade = egui::Mesh::default();
+        let yt = rect.top() + rect.height() * 0.10;
+        top_fade.colored_vertex(rect.left_top(), opaque);
+        top_fade.colored_vertex(rect.right_top(), opaque);
+        top_fade.colored_vertex(pos2(rect.left(), yt), soft);
+        top_fade.colored_vertex(pos2(rect.right(), yt), soft);
+        top_fade.add_triangle(0, 1, 2);
+        top_fade.add_triangle(1, 3, 2);
+        p.add(egui::Shape::mesh(top_fade));
+    } else {
         // Keep the cream collage readable if the user explicitly switches back to Dark mode.
         let mut scrim = egui::Mesh::default();
-        let l = theme::with_alpha(Color32::from_rgb(17, 16, 19), 0.86);
-        let mid = theme::with_alpha(Color32::from_rgb(17, 16, 19), 0.56);
+        let l = theme::with_alpha(bg, 0.90);
+        let mid = theme::with_alpha(bg, 0.56);
         let xm = rect.left() + rect.width() * 0.56;
         scrim.colored_vertex(rect.left_top(), l);
         scrim.colored_vertex(rect.left_bottom(), l);
@@ -833,9 +863,9 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
         p.add(egui::Shape::mesh(scrim));
     }
 
-    // Place typography cleanly in the uncluttered left archival cream margin (zero statue overlap).
-    let tx = rect.left() + if narrow { 18.0 } else { 26.0 };
-    let issue_y = rect.top() + if narrow { 14.0 } else { 18.0 };
+    // Place typography cleanly in the uncluttered left archival cream margin with full line-box clearance.
+    let tx = rect.left() + if narrow { 6.0 } else { 18.0 };
+    let issue_y = rect.top() + if narrow { 8.0 } else { 14.0 };
     p.text(
         pos2(tx, issue_y),
         Align2::LEFT_TOP,
@@ -844,39 +874,50 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
         sub_ink,
     );
 
-    let mast_sz = if narrow { 54.0 } else { 68.0 };
-    let ty = issue_y + if narrow { 16.0 } else { 20.0 } + m.drift_y * 0.16;
-    p.text(pos2(tx, ty), Align2::LEFT_TOP, "DAN", theme::display(mast_sz), ink);
-    p.text(pos2(tx, ty + mast_sz * 0.78), Align2::LEFT_TOP, "SIC", theme::display(mast_sz), ink);
+    let mast_sz = if narrow { 50.0 } else { 64.0 };
+    let ty = issue_y + if narrow { 18.0 } else { 22.0 } + m.drift_y * 0.14;
+    let dan = p.layout_no_wrap("DAN".to_owned(), theme::display(mast_sz), ink);
+    let dan_h = dan.size().y;
+    p.galley(pos2(tx, ty), dan, ink);
+    let sic = p.layout_no_wrap("SIC".to_owned(), theme::display(mast_sz), ink);
+    let sic_y = ty + dan_h * 0.72;
+    let sic_bottom = sic_y + sic.size().y;
+    p.galley(pos2(tx, sic_y), sic, ink);
 
-    let tag_y = ty + mast_sz * 1.72;
+    let tag_y = sic_bottom + if narrow { 10.0 } else { 12.0 };
     p.text(
         pos2(tx, tag_y),
         Align2::LEFT_TOP,
         "Music is not just\nsomething you hear.\nIt is something you feel.",
-        theme::display_italic(if narrow { 11.5 } else { 13.5 }),
+        theme::display_italic(if narrow { 12.0 } else { 13.5 }),
         sub_ink,
     );
 
-    p.rect_stroke(rect, 16.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.12)), egui::StrokeKind::Inside);
-    ui.add_space(12.0);
+    ui.add_space(10.0);
 }
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
     dansic_editorial_hero(app, ui);
     if let Some(h) = &app.home
         && !h.chips.is_empty()
     {
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        ui.label(RichText::new("For Your Mood").font(theme::display(20.0)).color(theme::text()));
+        ui.add_space(8.0);
         let g = arrive::group(ui, "home-chips");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-            for (i, c) in h.chips.iter().enumerate() {
-                if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), c.selected)).clicked() {
-                    let params = if c.selected { None } else { c.params.clone() };
-                    app.actions.push(Action::HomeChip(params));
-                }
-            }
-        });
+        egui::ScrollArea::horizontal()
+            .id_salt("home-mood-chips")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (i, c) in h.chips.iter().enumerate() {
+                        if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), c.selected)).clicked() {
+                            let params = if c.selected { None } else { c.params.clone() };
+                            app.actions.push(Action::HomeChip(params));
+                        }
+                    }
+                });
+            });
     }
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
     if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
