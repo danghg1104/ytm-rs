@@ -1345,23 +1345,32 @@ fn speed_dial_two_rows(widths: &[f32], full: f32, gap: f32) -> bool {
 // ------------------------------------------------------------------ explore
 
 fn explore(app: &mut App, ui: &mut Ui, now: f64) {
-    page_title(ui, &format!("{}.", crate::tr!("nav-explore")));
-    ui.label(RichText::new("Discover new sounds, new stories.").font(theme::display_italic(15.0)).color(theme::text_dim()));
-    ui.add_space(10.0);
     let w = ui.available_width();
     let narrow = w < 520.0;
-    let bh = if narrow { 180.0 } else { 216.0 };
-    let (banner, _) = ui.allocate_exact_size(vec2(w, bh), Sense::hover());
-    let bp = ui.painter().with_clip_rect(banner);
-    bp.rect_filled(banner, 16.0, Color32::from_rgb(32, 28, 26));
+    let bh = if narrow { 318.0 } else { 290.0 };
+    let (slot, _) = ui.allocate_exact_size(vec2(w, bh), Sense::hover());
+    let screen = ui.ctx().content_rect();
+    let banner = if narrow {
+        Rect::from_min_max(pos2(screen.left(), slot.top() - 10.0), pos2(screen.right(), slot.bottom()))
+    } else {
+        slot
+    };
+    let clip = if narrow {
+        ui.clip_rect().with_min_x(screen.left()).with_max_x(screen.right()).with_min_y(screen.top())
+    } else {
+        banner
+    };
+    let bp = ui.painter().with_clip_rect(banner.intersect(clip));
+    bp.rect_filled(banner, if narrow { 0.0 } else { 16.0 }, Color32::from_rgb(24, 22, 24));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-explore-hero", DANSIC_EXPLORE_HERO) {
-        let uv = cover_uv(860.0 / 484.0, banner.width() / banner.height().max(1.0), 0.35, 1.0);
-        egui::Image::from_texture(&tex).uv(uv).corner_radius(16.0).paint_at(ui, banner);
+        let uv = cover_uv(860.0 / 484.0, banner.width() / banner.height().max(1.0), 0.30, 1.04);
+        bp.image(tex.id(), banner, uv, Color32::WHITE);
     }
+    // Atmospheric dark-charcoal gradient on left so cream serif typography pops crisply over the headphone collage.
     let mut scrim = egui::Mesh::default();
-    let sc_l = theme::with_alpha(Color32::from_rgb(20, 17, 15), 0.72);
-    let sc_m = theme::with_alpha(Color32::from_rgb(20, 17, 15), 0.32);
-    let xm = banner.left() + banner.width() * 0.54;
+    let sc_l = theme::with_alpha(Color32::from_rgb(16, 15, 18), 0.78);
+    let sc_m = theme::with_alpha(Color32::from_rgb(16, 15, 18), 0.30);
+    let xm = banner.left() + banner.width() * 0.56;
     scrim.colored_vertex(banner.left_top(), sc_l);
     scrim.colored_vertex(banner.left_bottom(), sc_l);
     scrim.colored_vertex(pos2(xm, banner.top()), sc_m);
@@ -1373,18 +1382,110 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
     scrim.add_triangle(2, 3, 4);
     scrim.add_triangle(3, 5, 4);
     bp.add(egui::Shape::mesh(scrim));
-    let bx = banner.left() + if narrow { 16.0 } else { 24.0 };
+
+    // Smooth archival cream ragged tear edge dissolving into the lower charts section.
+    if theme::light() {
+        let bg = Color32::from_rgb(239, 232, 219);
+        let soft = theme::with_alpha(bg, 0.0);
+        let mut bot_fade = egui::Mesh::default();
+        let yb = banner.bottom() - banner.height() * 0.14;
+        bot_fade.colored_vertex(pos2(banner.left(), yb), soft);
+        bot_fade.colored_vertex(pos2(banner.right(), yb), soft);
+        bot_fade.colored_vertex(banner.left_bottom(), bg);
+        bot_fade.colored_vertex(banner.right_bottom(), bg);
+        bot_fade.add_triangle(0, 1, 2);
+        bot_fade.add_triangle(1, 3, 2);
+        bp.add(egui::Shape::mesh(bot_fade));
+        paint_torn_ribbon(&bp, pos2(banner.left() - 8.0, banner.bottom() + 2.0), pos2(banner.right() + 8.0, banner.bottom() - 2.0), 16.0, bg, 83);
+    }
+
+    let bx = banner.left() + if narrow { 18.0 } else { 26.0 };
     let cream = Color32::from_rgb(248, 243, 234);
-    bp.text(pos2(bx, banner.top() + if narrow { 22.0 } else { 30.0 }), Align2::LEFT_TOP, "Music\nStories", theme::display(if narrow { 30.0 } else { 36.0 }), cream);
-    bp.text(pos2(bx, banner.bottom() - if narrow { 46.0 } else { 54.0 }), Align2::LEFT_TOP, "The stories behind\nthe songs.", theme::display_italic(if narrow { 12.5 } else { 14.0 }), theme::with_alpha(cream, 0.88));
-    bp.rect_stroke(banner, 16.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)), egui::StrokeKind::Inside);
-    ui.add_space(14.0);
+    let top_y = banner.top() + if narrow { 16.0 } else { 22.0 };
+    if narrow {
+        let sr = Rect::from_min_size(pos2(banner.right() - 48.0, top_y), Vec2::splat(34.0));
+        let sresp = ui.interact(sr, ui.scope_id().with("dansic-explore-search"), Sense::click());
+        bp.circle_filled(sr.center(), 16.0, theme::with_alpha(Color32::BLACK, if sresp.hovered() { 0.42 } else { 0.26 }));
+        widgets::icon_at(ui, sr.center(), icon::SEARCH, 17.0, cream);
+        if sresp.clicked() {
+            app.actions.push(Action::Go(Page::Search(String::new())));
+        }
+    }
+    bp.text(pos2(bx, top_y), Align2::LEFT_TOP, format!("{}.", crate::tr!("nav-explore")), theme::masthead(if narrow { 44.0 } else { 52.0 }), cream);
+    bp.text(pos2(bx, top_y + if narrow { 50.0 } else { 58.0 }), Align2::LEFT_TOP, "Discover new sounds,\nnew stories.", theme::display_italic(if narrow { 13.5 } else { 15.0 }), theme::with_alpha(cream, 0.88));
+    bp.text(pos2(bx, banner.top() + if narrow { 138.0 } else { 126.0 }), Align2::LEFT_TOP, "Music\nStories", theme::display(if narrow { 30.0 } else { 34.0 }), cream);
+    bp.text(pos2(bx, banner.top() + if narrow { 214.0 } else { 206.0 }), Align2::LEFT_TOP, "The stories behind\nthe songs.", theme::display_italic(if narrow { 12.0 } else { 13.5 }), theme::with_alpha(cream, 0.86));
+    let rm_r = Rect::from_min_size(pos2(bx, banner.top() + if narrow { 256.0 } else { 246.0 }), vec2(110.0, 22.0));
+    bp.text(rm_r.left_center(), Align2::LEFT_CENTER, "Read more →", theme::semibold(11.0), Color32::from_rgb(248, 243, 234));
+    let rm_resp = ui.interact(rm_r, ui.scope_id().with("dansic-explore-story"), Sense::click());
+    if rm_resp.clicked()
+        && let Some(e) = &app.explore
+        && let Some(c) = e.charts.first()
+    {
+        app.actions.push(Action::Open(c.target.clone()));
+    }
+
+    ui.add_space(10.0);
     if app.explore.is_none() {
         placeholder(app, ui, now, 2, CARD);
         return;
     }
     let rows = Rows::new(app, now);
     let Some(e) = &app.explore else { return };
+
+    // Ranked editorial charts (top 5 tracks from real YouTube Music feed, matching Reference Image 2 Screen 03).
+    if !e.top.is_empty() {
+        let mut play_track: Option<Track> = None;
+        let mut open_all = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(crate::tr!("nav-charts")).font(theme::display(22.0)).color(theme::text()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add(egui::Label::new(RichText::new("See all →").font(theme::regular(11.5)).color(theme::text_dim())).sense(Sense::click()));
+                if r.clicked() {
+                    open_all = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let chart_tracks: Vec<&Track> = e.top.iter().filter(|t| rows.shows(t)).take(5).collect();
+        for (idx, t) in chart_tracks.iter().enumerate() {
+            let rw = ui.available_width();
+            let rh = 56.0;
+            let (row_r, resp) = ui.allocate_exact_size(vec2(rw, rh), Sense::click());
+            let rp = ui.painter();
+            rp.text(pos2(row_r.left() + 6.0, row_r.center().y), Align2::LEFT_CENTER, (idx + 1).to_string(), theme::display(24.0), theme::text_dim());
+            let thumb_r = Rect::from_center_size(pos2(row_r.left() + 50.0, row_r.center().y), Vec2::splat(42.0));
+            rp.rect_filled(thumb_r, 6.0, theme::glass(0.08));
+            if let Some(th) = t.thumbs.last() {
+                widgets::paint_remote(ui, &th.url, thumb_r, 6.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            let pr = Rect::from_center_size(pos2(row_r.right() - 22.0, row_r.center().y), Vec2::splat(32.0));
+            let text_x = thumb_r.right() + 12.0;
+            let text_w = (pr.left() - text_x - 8.0).max(40.0);
+            let mut tj = egui::text::LayoutJob::simple(t.title.clone(), theme::semibold(14.0), theme::text(), text_w);
+            tj.wrap.max_rows = 1;
+            rp.galley(pos2(text_x, row_r.center().y - 16.0), rp.layout_job(tj), theme::text());
+            let mut sj = egui::text::LayoutJob::simple(t.artist_line(), theme::regular(11.5), theme::text_dim(), text_w);
+            sj.wrap.max_rows = 1;
+            rp.galley(pos2(text_x, row_r.center().y + 3.0), rp.layout_job(sj), theme::text_dim());
+            let dark_play = theme::light();
+            rp.circle_filled(pr.center(), 15.0, if dark_play { Color32::from_rgb(20, 19, 22) } else { Color32::from_rgb(239, 232, 219) });
+            let pc = pr.center();
+            let glyph_c = if dark_play { Color32::from_rgb(245, 240, 230) } else { Color32::from_rgb(20, 19, 22) };
+            rp.add(egui::Shape::convex_polygon(vec![pc + vec2(-3.5, -5.5), pc + vec2(5.5, 0.0), pc + vec2(-3.5, 5.5)], glyph_c, egui::Stroke::NONE));
+            rp.hline(row_r.left() + 34.0..=row_r.right(), row_r.bottom(), egui::Stroke::new(0.6, theme::glass(0.08)));
+            if resp.clicked() {
+                play_track = Some((*t).clone());
+            }
+        }
+        if let Some(t) = play_track {
+            app.actions.push(Action::Play(vec![t], 0));
+        } else if open_all {
+            app.actions.push(Action::PlayAll(e.top.clone()));
+        }
+        ui.add_space(10.0);
+    }
+
     let new = if app.logged_in { crate::tr!("nav-new-releases-for-you") } else { crate::tr!("nav-new-releases") };
     // Show all where YouTube Music lists more than the row's pick of them.
     if e.new_all.len() > e.new_albums.len() {
@@ -1393,9 +1494,6 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
         }
     } else {
         card_row(ui, "ex-new", new, &e.new_albums, &mut app.actions);
-    }
-    if !e.top.is_empty() {
-        song_grid(ui, &rows, &app.liked, &mut app.actions, "ex-top", crate::tr!("nav-top-songs"), None, &e.top, 4, true, false, None);
     }
     card_row(ui, "ex-charts", crate::tr!("nav-charts"), &e.charts, &mut app.actions);
     for g in &e.moods {
@@ -2628,20 +2726,31 @@ fn more_link(ui: &mut Ui, label: &str) -> bool {
 
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     let w = ui.available_width();
-    let head_h = 104.0;
-    let (head_rect, _) = ui.allocate_exact_size(vec2(w, head_h), Sense::hover());
+    let narrow = w < 520.0;
+    let head_h = if narrow { 164.0 } else { 150.0 };
+    let (slot, _) = ui.allocate_exact_size(vec2(w, head_h), Sense::hover());
+    let screen = ui.ctx().content_rect();
+    let head_rect = if narrow {
+        Rect::from_min_max(pos2(screen.left(), slot.top() - 10.0), pos2(screen.right(), slot.bottom()))
+    } else {
+        slot
+    };
     let light = theme::light();
-    let hp = ui.painter().with_clip_rect(head_rect);
+    let hp = ui.painter().with_clip_rect(if narrow {
+        ui.clip_rect().with_min_x(screen.left()).with_max_x(screen.right()).with_min_y(screen.top())
+    } else {
+        head_rect
+    });
     let base = if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() };
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-library-paper", DANSIC_LIBRARY_PAPER) {
-        let img_rect = Rect::from_min_max(pos2(head_rect.right() - (head_h * 1.45).min(head_rect.width() * 0.62), head_rect.top()), head_rect.right_bottom());
-        let uv = cover_uv(760.0 / 1013.0, img_rect.width() / img_rect.height().max(1.0), 0.0, 1.15);
-        egui::Image::from_texture(&tex).uv(uv).corner_radius(14.0).tint(if light { Color32::WHITE } else { Color32::from_gray(140) }).paint_at(ui, img_rect);
-        // Smooth horizontal and bottom fade so the glossy vinyl corner blends into the page background.
+        let img_w = (head_h * 1.15).min(head_rect.width() * 0.56);
+        let img_rect = Rect::from_min_max(pos2(head_rect.right() - img_w, head_rect.top()), head_rect.right_bottom());
+        let uv = cover_uv(760.0 / 1013.0, img_rect.width() / img_rect.height().max(1.0), 0.0, 1.08);
+        hp.image(tex.id(), img_rect, uv, if light { Color32::WHITE } else { Color32::from_gray(140) });
         let mut fade = egui::Mesh::default();
         let opaque = base;
         let soft = theme::with_alpha(base, 0.0);
-        let x1 = img_rect.left() + img_rect.width() * 0.34;
+        let x1 = img_rect.left() + img_rect.width() * 0.32;
         fade.colored_vertex(img_rect.left_top(), opaque);
         fade.colored_vertex(img_rect.left_bottom(), opaque);
         fade.colored_vertex(pos2(x1, img_rect.top()), soft);
@@ -2650,7 +2759,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         fade.add_triangle(1, 3, 2);
         hp.add(egui::Shape::mesh(fade));
         let mut bfade = egui::Mesh::default();
-        let y0 = img_rect.bottom() - img_rect.height() * 0.34;
+        let y0 = img_rect.bottom() - img_rect.height() * 0.28;
         bfade.colored_vertex(pos2(img_rect.left(), y0), soft);
         bfade.colored_vertex(pos2(img_rect.right(), y0), soft);
         bfade.colored_vertex(img_rect.left_bottom(), opaque);
@@ -2659,36 +2768,46 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         bfade.add_triangle(1, 3, 2);
         hp.add(egui::Shape::mesh(bfade));
     }
+    let tx = head_rect.left() + if narrow { 18.0 } else { 0.0 };
     hp.text(
-        pos2(head_rect.left(), head_rect.top() + 18.0),
+        pos2(tx, head_rect.top() + if narrow { 18.0 } else { 14.0 }),
         Align2::LEFT_TOP,
-        format!("{}.", tr!("nav-library")),
-        theme::display(38.0),
+        "My\nCollection.",
+        theme::masthead(if narrow { 40.0 } else { 44.0 }),
         theme::text(),
     );
     hp.text(
-        pos2(head_rect.left(), head_rect.top() + 66.0),
+        pos2(tx, head_rect.top() + if narrow { 110.0 } else { 108.0 }),
         Align2::LEFT_TOP,
-        "A personal archive of sound and memories.",
-        theme::display_italic(14.5),
+        "A personal archive\nof sound and memories.",
+        theme::display_italic(13.5),
         theme::text_dim(),
     );
-    ui.add_space(10.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let podcasts = app.show_podcasts;
-        for t in LibTab::ALL.into_iter().filter(|t| podcasts || *t != LibTab::Podcasts) {
-            if chip(ui, t.label(), tab == t).clicked() {
-                // Tabs swap in place (no history entry); the current one refreshes.
-                if tab == t {
-                    app.refresh();
-                } else {
-                    app.page = Page::Library(t);
-                    app.page_loaded();
+    // Subtle handwritten-style cobalt signature loop tucked below the vinyl peek.
+    let sig_c = pos2(head_rect.right() - if narrow { 62.0 } else { 76.0 }, head_rect.bottom() - 26.0);
+    let cobalt = Color32::from_rgb(29, 78, 216);
+    hp.add(egui::Shape::ellipse_stroke(sig_c, vec2(44.0, 18.0), egui::Stroke::new(1.1, theme::with_alpha(cobalt, 0.72))));
+    hp.text(sig_c, Align2::CENTER_CENTER, "Dansic ♡", theme::display_italic(13.5), cobalt);
+    ui.add_space(6.0);
+    egui::ScrollArea::horizontal()
+        .id_salt("library-tabs-scroll")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let podcasts = app.show_podcasts;
+                for t in LibTab::ALL.into_iter().filter(|t| podcasts || *t != LibTab::Podcasts) {
+                    if chip(ui, t.label(), tab == t).clicked() {
+                        if tab == t {
+                            app.refresh();
+                        } else {
+                            app.page = Page::Library(t);
+                            app.page_loaded();
+                        }
+                    }
                 }
-            }
-        }
-    });
+            });
+        });
     ui.add_space(12.0);
     // Downloads are on this computer; the rest is the account's.
     if !app.logged_in && tab != LibTab::Downloads {
@@ -2880,7 +2999,100 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             }
             let side = (tab == LibTab::Playlists).then_some((app.pinned.as_slice(), app.hidden.as_slice()));
             let order = super::collections::pinned_first(side.map_or(&[][..], |s| s.0), cards, app.find.cards(page, cards));
-            grid(ui, cards, &order, side, &mut app.actions);
+            if tab == LibTab::Playlists && !order.is_empty() {
+                // Featured 2×2 photographic editorial collection grid (real user playlists).
+                let show_n = order.len().min(4);
+                let gw = ui.available_width();
+                let gap = 12.0;
+                let cell = ((gw - gap) / 2.0).clamp(120.0, 220.0);
+                for chunk in order[..show_n].chunks(2) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &i in chunk {
+                            let c = &cards[i];
+                            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
+                            let cp = ui.painter();
+                            cp.rect_filled(cr, 12.0, Color32::from_rgb(28, 25, 26));
+                            if let Some(th) = c.thumbs.last() {
+                                widgets::paint_remote(ui, &th.url, cr, 12.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            let mut sc = egui::Mesh::default();
+                            let ym = cr.top() + cr.height() * 0.36;
+                            sc.colored_vertex(pos2(cr.left(), ym), Color32::TRANSPARENT);
+                            sc.colored_vertex(pos2(cr.right(), ym), Color32::TRANSPARENT);
+                            sc.colored_vertex(cr.left_bottom(), theme::with_alpha(Color32::from_rgb(12, 11, 14), 0.88));
+                            sc.colored_vertex(cr.right_bottom(), theme::with_alpha(Color32::from_rgb(12, 11, 14), 0.88));
+                            sc.add_triangle(0, 1, 2);
+                            sc.add_triangle(1, 3, 2);
+                            cp.add(egui::Shape::mesh(sc));
+                            let mut tj = egui::text::LayoutJob::simple(c.title.clone(), theme::display(17.5), Color32::from_rgb(248, 243, 234), cell - 24.0);
+                            tj.wrap.max_rows = 2;
+                            let tg = cp.layout_job(tj);
+                            cp.galley(pos2(cr.left() + 12.0, cr.bottom() - 26.0 - tg.size().y), tg, Color32::from_rgb(248, 243, 234));
+                            let mut sj = egui::text::LayoutJob::simple(c.subtitle.clone(), theme::regular(11.0), Color32::from_rgb(212, 206, 196), cell - 24.0);
+                            sj.wrap.max_rows = 1;
+                            cp.galley(pos2(cr.left() + 12.0, cr.bottom() - 22.0), cp.layout_job(sj), Color32::from_rgb(212, 206, 196));
+                            if cresp.clicked() {
+                                app.actions.push(Action::Open(c.target.clone()));
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+                // Liked Songs editorial sand banner card linking to real LibTab::Saved.
+                let (lr, lresp) = ui.allocate_exact_size(vec2(gw, 64.0), Sense::click());
+                let lp = ui.painter();
+                let sand = if theme::light() { Color32::from_rgb(228, 220, 206) } else { theme::glass(0.08) };
+                lp.rect_filled(lr, 14.0, sand);
+                widgets::icon_at(ui, pos2(lr.left() + 28.0, lr.center().y), icon::HEART, 22.0, Color32::from_rgb(29, 78, 216));
+                lp.text(pos2(lr.left() + 56.0, lr.center().y - 10.0), Align2::LEFT_CENTER, crate::tr!("nav-liked-songs"), theme::display(18.0), theme::text());
+                lp.text(pos2(lr.left() + 56.0, lr.center().y + 11.0), Align2::LEFT_CENTER, format!("{} songs", app.liked.len()), theme::regular(11.5), theme::text_dim());
+                widgets::icon_at(ui, pos2(lr.right() - 22.0, lr.center().y), icon::CHEVRON_RIGHT, 18.0, theme::text_dim());
+                let mut switch_tab: Option<LibTab> = None;
+                if lresp.clicked() {
+                    switch_tab = Some(LibTab::Songs);
+                }
+                if let Some(h) = app.history.as_ref().filter(|h| !h.is_empty()) {
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Recently Played").font(theme::display(20.0)).color(theme::text()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Label::new(RichText::new("See all →").font(theme::regular(11.5)).color(theme::text_dim())).sense(Sense::click())).clicked() {
+                                switch_tab = Some(LibTab::History);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    let mut play_recent = None;
+                    egui::ScrollArea::horizontal().id_salt("lib-recent-scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            for t in h.iter().take(6) {
+                                let (rr, rresp) = ui.allocate_exact_size(vec2(92.0, 92.0), Sense::click());
+                                ui.painter().rect_filled(rr, 10.0, theme::glass(0.08));
+                                if let Some(th) = t.thumbs.last() {
+                                    widgets::paint_remote(ui, &th.url, rr, 10.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                                }
+                                if rresp.clicked() {
+                                    play_recent = Some(t.clone());
+                                }
+                            }
+                        });
+                    });
+                    if let Some(t) = play_recent {
+                        app.actions.push(Action::Play(vec![t], 0));
+                    }
+                }
+                if order.len() > show_n {
+                    ui.add_space(16.0);
+                    grid(ui, cards, &order[show_n..], side, &mut app.actions);
+                }
+                if let Some(next_tab) = switch_tab {
+                    app.actions.push(Action::Go(Page::Library(next_tab)));
+                }
+            } else {
+                grid(ui, cards, &order, side, &mut app.actions);
+            }
         }
     }
 }

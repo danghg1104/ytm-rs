@@ -869,7 +869,62 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         // card room), by it once stacked. It fades between the two rather than moving, or it
         // would cross the panel coming in.
         card_at = if glide < 0.5 { content } else { card_panel };
-        Rect::from_min_max(pos2(content.left(), (col_panel.bottom() + 8.0).min(content.bottom())), content.max)
+        if !app.fullscreen && glide > 0.5 {
+            // Editorial Now Playing transport matching Reference Image 2 Screen 04 (burnt-orange progress bar + large cream Play disc).
+            let status = app.audio.status.clone();
+            let total = status.duration().map_or(0.0, |d| d.as_secs_f32());
+            let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
+            let tr = Rect::from_min_size(pos2(content.left() + 22.0, col_panel.bottom() + 2.0), vec2((content.width() - 44.0).max(160.0), 102.0));
+            let orange = Color32::from_rgb(217, 79, 33);
+            let cream = Color32::from_rgb(239, 232, 219);
+            let font = theme::semibold(11.5);
+            let dim = theme::with_alpha(cream, 0.72);
+            let seek_hit = Rect::from_min_size(pos2(tr.left(), tr.top()), vec2(tr.width(), 22.0));
+            seek_line(app, ui, seek_hit, ui.scope_id().with("np-editorial-seek"), (pos, total), orange);
+            widgets::time_at(ui, pos2(tr.left(), seek_hit.bottom() + 2.0), egui::Align2::LEFT_TOP, &super::fmt_time(pos as u32), font.clone(), dim);
+            widgets::time_at(ui, pos2(tr.right(), seek_hit.bottom() + 2.0), egui::Align2::RIGHT_TOP, &super::fmt_end(pos, total, app.time_left), font, dim);
+
+            let row_y = seek_hit.bottom() + 44.0;
+            let cx = tr.center().x;
+            let step = (tr.width() * 0.20).clamp(48.0, 74.0);
+            let (rep_glyph, rep_on) = match app.queue.repeat {
+                super::Repeat::Off => (icon::REPEAT, false),
+                super::Repeat::All => (icon::REPEAT, true),
+                super::Repeat::One => (icon::REPEAT_1, true),
+            };
+            if cover_glyph(ui, pos2(cx - step * 2.0, row_y), icon::SHUFFLE, 20.0, "np-ed-shuffle", crate::tr!("ui-shuffle"), app.queue.shuffled()).clicked() {
+                app.toggle_shuffle();
+            }
+            if cover_glyph(ui, pos2(cx - step, row_y), icon::SKIP_BACK, 24.0, "np-ed-prev", crate::tr!("ui-previous"), false).clicked() {
+                app.prev();
+            }
+            let play_r = Rect::from_center_size(pos2(cx, row_y), Vec2::splat(58.0));
+            let pr = named(ui.interact(play_r, ui.scope_id().with("np-ed-play"), Sense::click()), if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().circle_filled(play_r.center(), 28.0, cream);
+            let pc = play_r.center();
+            let dark = Color32::from_rgb(16, 15, 18);
+            if app.playing() {
+                ui.painter().rect_filled(Rect::from_center_size(pc + vec2(-4.5, 0.0), vec2(4.2, 16.0)), 1.0, dark);
+                ui.painter().rect_filled(Rect::from_center_size(pc + vec2(4.5, 0.0), vec2(4.2, 16.0)), 1.0, dark);
+            } else {
+                ui.painter().add(egui::Shape::convex_polygon(vec![pc + vec2(-5.5, -9.5), pc + vec2(9.5, 0.0), pc + vec2(-5.5, 9.5)], dark, egui::Stroke::NONE));
+            }
+            if pr.clicked() {
+                app.actions.push(Action::TogglePlay);
+            }
+            if cover_glyph(ui, pos2(cx + step, row_y), icon::SKIP_FORWARD, 24.0, "np-ed-next", crate::tr!("ui-next"), false).clicked() {
+                app.next();
+            }
+            if cover_glyph(ui, pos2(cx + step * 2.0, row_y), rep_glyph, 20.0, "np-ed-repeat", crate::tr!("ui-repeat"), rep_on).clicked() {
+                app.queue.repeat = app.queue.repeat.next();
+            }
+            if app.np_tab == NpTab::Lyrics && no_lyrics {
+                ui.painter().text(pos2(tr.left(), tr.bottom() + 22.0), egui::Align2::LEFT_TOP, "In the silence,\nwe find the music...", theme::display_italic(15.0), theme::with_alpha(cream, 0.62));
+            }
+            Rect::from_min_max(pos2(content.left(), (tr.bottom() + 4.0).min(content.bottom())), content.max)
+        } else {
+            Rect::from_min_max(pos2(content.left(), (col_panel.bottom() + 8.0).min(content.bottom())), content.max)
+        }
     } else {
         // Cover column, on the preset's side; it glides to the center as the panel leaves.
         let frac = match look.now_playing.panel_frac {
@@ -1044,8 +1099,7 @@ fn is_portrait(content: Vec2, was: bool) -> bool {
 /// card for the song goes: under the cover, or over it with `info_card_top`, at its left edge.
 fn portrait_panel(look: &crate::preset::Preset, content: Rect, fullscreen: bool) -> (Rect, f32, Rect) {
     let np = &look.now_playing;
-    // In portrait non-fullscreen mode, keep only the spinning vinyl disc (bottom player bar already holds title/artist/controls).
-    let text_h = if fullscreen && !np.shows_info_card(fullscreen) && np.shows_title(fullscreen) {
+    let text_h = if !np.shows_info_card(fullscreen) && np.shows_title(fullscreen) {
         let [title_px, artist_px] = np.fullscreen_text_px.filter(|_| fullscreen).unwrap_or([np.title_px, np.artist_px]);
         match np.fullscreen_title_card.filter(|_| fullscreen).or(np.title_card) {
             Some(c) => title_px * 1.4 + artist_px * 1.5 + (c.pad * 2.0).max(22.0) + if c.attached { 0.0 } else { 11.0 },
@@ -1687,9 +1741,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let joined = title_card.is_some_and(|c| c.attached);
     let title_y = art.bottom().min(col.bottom() - title_px - artist_px - 24.0) + if joined { pad.max(12.0) } else { 22.0 };
     let line = track.artist_line();
-    // In portrait non-fullscreen mode, keep only the spinning vinyl disc (no duplicate title/artist above lyrics).
-    let hide_portrait_text = stacked.is_some() && !app.fullscreen;
-    if !hide_portrait_text && !np.shows_info_card(app.fullscreen) && np.shows_title(app.fullscreen) {
+    if !np.shows_info_card(app.fullscreen) && np.shows_title(app.fullscreen) {
         let (title_font, artist_font) = if np.title_lyric_font {
             (theme::lyric_font(&look.lyrics.font, np.title_weight, title_px), theme::lyric_font(&look.lyrics.font, np.artist_weight, artist_px))
         } else {

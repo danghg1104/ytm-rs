@@ -2184,26 +2184,26 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         bg.paint(&ui.painter().with_clip_rect(full), screen, crate::shader::Params { time: 0.0, blend: 1.0, intensity: 0.0, saturation: b.saturation, dim: chrome.bar_cover_alpha, scale: b.scale, contrast: 1.0, dither: b.dither, rotate: 0.0, alpha: 1.0 });
     }
 
-    // Subtle live audio waveform accent running behind the mini player controls (zero-FFT: driven by PCM level).
+    // Editorial burnt-orange live waveform accent inside the mini-player (zero-FFT: driven by PCM level).
     if playing
         && !app.np_open
         && track.is_some()
         && !crate::media::is_power_save()
     {
         let lvl = status.level().clamp(0.0, 1.0);
-        let wave_w = (full.width() * 0.42).clamp(96.0, 260.0);
-        let start_x = full.center().x - wave_w * 0.5;
-        let bars = 28usize;
+        let wave_w = (full.width() * 0.34).clamp(76.0, 220.0);
+        let start_x = full.center().x - wave_w * 0.25;
+        let bars = 26usize;
         let step = wave_w / bars as f32;
-        let bar_c = theme::with_alpha(progress_color, 0.28);
+        let bar_c = theme::with_alpha(progress_color, 0.58);
         let painter = ui.painter().with_clip_rect(full);
         for i in 0..bars {
             let u = i as f32 / (bars - 1) as f32;
             let env = (std::f32::consts::PI * u).sin();
             let ripple = (now as f32 * 5.2 + i as f32 * 0.65).sin().abs();
-            let h = (2.0 + (lvl * 22.0 + 4.0) * env * (0.35 + 0.65 * ripple)).min(full.height() * 0.42);
+            let h = (2.5 + (lvl * 26.0 + 6.0) * env * (0.30 + 0.70 * ripple)).min(full.height() * 0.52);
             let x = start_x + i as f32 * step;
-            let r = Rect::from_center_size(pos2(x + step * 0.5, full.bottom() - h * 0.5 - 4.0), vec2((step * 0.45).max(1.5), h));
+            let r = Rect::from_center_size(pos2(x + step * 0.5, full.center().y), vec2((step * 0.42).max(1.5), h));
             painter.rect_filled(r, 1.5, bar_c);
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));

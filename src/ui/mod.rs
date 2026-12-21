@@ -2896,8 +2896,9 @@ impl eframe::App for App {
         // The pages keep their mode while now playing slides over them. Now playing is dark;
         // once it's most of the way up, so are the player bar and what opens over it.
         theme::set_file_theme(&ctx, self.file_theme());
+        let dark_chrome_bar = crate::preset::hex(&look.chrome.bar_color).is_some_and(|c| theme::luma(c) < 100.0);
         let light = self.light_pages(&ctx) && !self.fullscreen;
-        let bar_light = light && np < 0.5;
+        let bar_light = light && np < 0.5 && !dark_chrome_bar;
         theme::set_mode(&ctx, light);
         // The mini player, or nothing but the background while the window changes size.
         let layout = self.mini.layout(&ctx);
@@ -3178,10 +3179,10 @@ impl eframe::App for App {
                     // The page is one place in either arrangement, so where it's scrolled to (and
                     // the rest of what it remembers) stays when a theme switches between them.
                     let page_id = egui::Id::unique("main-page");
-                    let editorial_home = mobile_portrait && self.page == Page::Home;
+                    let editorial_page = mobile_portrait && matches!(self.page, Page::Home | Page::Explore | Page::Library(_));
                     if !under_top && !under_bar {
                         self.page_insets = [0.0, 0.0];
-                        let back = if editorial_home {
+                        let back = if editorial_page {
                             egui::Rect::NOTHING
                         } else {
                             let r = shell::top_bar(self, ui);

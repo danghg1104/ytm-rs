@@ -39,10 +39,10 @@
   },
   "chrome": {
     "player_bar": "floating",
-    "bar_height": 84,
+    "bar_height": 74,
     "bar_radius": 18,
-    "bar_margin": [12, 12],
-    "bar_color": "#141414",
+    "bar_margin": [10, 8],
+    "bar_color": "#141316",
     "bar_border_alpha": 0.14,
     "progress_color": "#d94f21"
   },
