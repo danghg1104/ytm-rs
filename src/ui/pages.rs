@@ -816,7 +816,7 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     let m = hero_motion(scroll_p);
     let w = ui.available_width();
     let narrow = w < 520.0;
-    let h = if narrow { 378.0 } else { 392.0 };
+    let h = if narrow { 436.0 } else { 446.0 };
     let (slot, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     // Bleed edge-to-edge on mobile portrait using the viewport rect so the scroll-bar inset never leaves a right gap.
     let screen = ui.ctx().content_rect();
@@ -907,12 +907,12 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     );
 
     // Bold high-contrast Didone masthead (Bodoni Moda ExtraBold) with tight negative tracking pushing into the statue's space.
-    let mast_sz = if narrow { 80.0 } else { 94.0 };
+    let mast_sz = if narrow { 76.0 } else { 88.0 };
     let ty = top_y + if narrow { 28.0 } else { 18.0 } + m.drift_y * 0.14;
-    let dan = layout_tracked(&p, "DAN", theme::masthead(mast_sz), ink, -3.5);
+    let dan = layout_tracked(&p, "DAN", theme::masthead(mast_sz), ink, -4.0);
     let dan_h = dan.size().y;
     p.galley(pos2(tx - 2.0, ty), dan, ink);
-    let sic = layout_tracked(&p, "SIC", theme::masthead(mast_sz), ink, -3.5);
+    let sic = layout_tracked(&p, "SIC", theme::masthead(mast_sz), ink, -4.0);
     let sic_y = ty + dan_h * 0.64;
     let sic_bottom = sic_y + sic.size().y;
     p.galley(pos2(tx - 2.0, sic_y), sic, ink);
@@ -991,14 +991,14 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let p = ui.painter();
 
     // 3-layer overlapping physical collage:
-    // Layer 1: Dark rear album sleeve tilted -8 degrees.
+    // Layer 1: Dark rear album sleeve tilted -9 degrees, clearly peeking behind the main cover.
     let art_s = card_h - 20.0;
-    let rear_r = Rect::from_min_size(pos2(full.left() + 0.0, full.top() + 14.0), Vec2::splat(art_s * 0.90));
+    let rear_r = Rect::from_min_size(pos2(full.left() - 2.0, full.top() + 10.0), Vec2::splat(art_s * 0.96));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
         egui::Image::from_texture(&tex)
-            .rotate(-0.14, Vec2::splat(0.5))
+            .rotate(-0.16, Vec2::splat(0.5))
             .corner_radius(6.0)
-            .tint(Color32::from_gray(110))
+            .tint(Color32::from_gray(96))
             .paint_at(ui, rear_r);
     }
 
@@ -1026,8 +1026,8 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     // Layer 4: Transparent hand-torn charcoal card overlapping right across the edge of the vinyl disc.
-    let panel_left = disc_c.x + disc_r * 0.46;
-    let panel_right = full.right() - 10.0;
+    let panel_left = disc_c.x + disc_r * 0.28;
+    let panel_right = full.right() - 8.0;
     let panel_r = Rect::from_min_max(pos2(panel_left, full.top() + 2.0), pos2(panel_right, full.bottom() - 2.0));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
         let uv = cover_uv(760.0 / 434.0, panel_r.width() / panel_r.height().max(1.0), 0.5, 1.02);
@@ -1040,7 +1040,7 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let play_d = 42.0;
     let play_c = pos2(panel_r.right() - 6.0, panel_r.center().y);
     let play_r = Rect::from_center_size(play_c, Vec2::splat(play_d));
-    let text_left = panel_r.left() + 18.0;
+    let text_left = panel_r.left() + 36.0;
     let text_w = (play_r.left() - text_left - 8.0).max(40.0);
     let mut tj = egui::text::LayoutJob::simple(title, theme::display(if narrow { 17.0 } else { 20.0 }), Color32::from_rgb(246, 241, 232), text_w);
     tj.wrap.max_rows = 1;
