@@ -1095,7 +1095,13 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
 /// Spotify-style bottom navigation bar for narrow mobile portrait screens.
 pub fn mobile_nav_bar(app: &mut App, ui: &mut Ui) {
     let full = ui.max_rect();
-    ui.painter().hline(full.x_range(), full.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.08)));
+    let light = theme::light();
+    let cr = egui::CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 };
+    if light {
+        let bg = theme::with_alpha(app.look().solid(), 0.98);
+        ui.painter().rect_filled(full, cr, bg);
+    }
+    ui.painter().hline(full.x_range().shrink(14.0), full.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.08)));
     let p = app.page.clone();
     let settings_open = app.settings_open;
     let items: [(char, &str, Page, bool); 4] = [
@@ -1109,27 +1115,15 @@ pub fn mobile_nav_bar(app: &mut App, ui: &mut Ui) {
     for (i, (glyph, label, page, selected)) in items.into_iter().enumerate() {
         let rect = Rect::from_min_size(pos2(full.left() + i as f32 * col_w, full.top()), vec2(col_w, full.height()));
         let resp = ui.interact(rect, ui.scope_id().with(("mobile-nav", i)), Sense::click());
-        let fg = if selected {
-            if theme::light() { Color32::WHITE } else { app.accent_color() }
-        } else {
-            theme::text_dim()
-        };
-        if selected {
-            let pill_r = Rect::from_center_size(pos2(rect.center().x, rect.center().y - 8.0), vec2(44.0, 26.0));
-            let fill = if theme::light() {
-                app.accent_color()
-            } else {
-                theme::with_alpha(app.accent_color(), 0.22)
-            };
-            ui.painter().rect_filled(pill_r, 13.0, fill);
-        }
-        icon_at(ui, pos2(rect.center().x, rect.center().y - 8.0), glyph, 19.0, fg);
-        let label_fg = if selected { theme::text() } else { theme::text_dim() };
+        let active_col = app.accent_color();
+        let fg = if selected { active_col } else { theme::text_dim() };
+        icon_at(ui, pos2(rect.center().x, rect.center().y - 8.0), glyph, 20.0, fg);
+        let label_fg = if selected { active_col } else { theme::text_dim() };
         ui.painter().text(
             pos2(rect.center().x, rect.center().y + 13.0),
             Align2::CENTER_CENTER,
             label,
-            if selected { theme::semibold(11.0) } else { theme::regular(11.0) },
+            if selected { theme::semibold(10.5) } else { theme::regular(10.5) },
             label_fg,
         );
         if resp.clicked() {

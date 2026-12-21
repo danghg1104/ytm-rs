@@ -793,14 +793,20 @@ pub(super) fn paint_editorial_barcode(p: &egui::Painter, rect: Rect, bg: Color32
     );
 }
 
-fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
+fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     let power_save = crate::media::is_power_save();
     let scroll_p = if power_save { 0.0 } else { (app.page_scrolled / 300.0).clamp(0.0, 1.0) };
     let m = hero_motion(scroll_p);
     let w = ui.available_width();
     let narrow = w < 520.0;
-    let h = if narrow { 258.0 } else { 306.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let h = if narrow { 344.0 } else { 360.0 };
+    let (slot, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    // Bleed edge-to-edge on mobile portrait while keeping inner shelf margins intact.
+    let rect = if narrow {
+        Rect::from_min_max(pos2(slot.left() - 12.0, slot.top() - 10.0), pos2(slot.right() + 12.0, slot.bottom()))
+    } else {
+        slot
+    };
     let p = ui.painter().with_clip_rect(rect);
 
     let light = theme::light();
@@ -809,25 +815,15 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
     let sub_ink = if light { Color32::from_rgb(66, 60, 52) } else { Color32::from_rgb(214, 208, 198) };
 
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-home-hero", DANSIC_HOME_HERO) {
-        let zoom = 1.0 + (m.art_scale - 1.0).max(0.0) * 0.45;
-        let uv = cover_uv(860.0 / 645.0, rect.width() / rect.height().max(1.0), 0.35 + scroll_p * 0.16, zoom);
-        egui::Image::from_texture(&tex).uv(uv).corner_radius(12.0).paint_at(ui, rect);
+        let zoom = 1.0 + (m.art_scale - 1.0).max(0.0) * 0.35;
+        let uv = cover_uv(860.0 / 1147.0, rect.width() / rect.height().max(1.0), 0.14 + scroll_p * 0.12, zoom);
+        egui::Image::from_texture(&tex).uv(uv).paint_at(ui, rect);
     }
     if light {
-        // Seamless archival-cream edge fade so the hero reads as one living magazine page, not a boxed postcard.
         let opaque = bg;
         let soft = theme::with_alpha(bg, 0.0);
-        let mut left_fade = egui::Mesh::default();
-        let xl = rect.left() + rect.width() * 0.12;
-        left_fade.colored_vertex(rect.left_top(), opaque);
-        left_fade.colored_vertex(rect.left_bottom(), opaque);
-        left_fade.colored_vertex(pos2(xl, rect.top()), soft);
-        left_fade.colored_vertex(pos2(xl, rect.bottom()), soft);
-        left_fade.add_triangle(0, 1, 2);
-        left_fade.add_triangle(1, 3, 2);
-        p.add(egui::Shape::mesh(left_fade));
         let mut bot_fade = egui::Mesh::default();
-        let yb = rect.bottom() - rect.height() * 0.18;
+        let yb = rect.bottom() - rect.height() * 0.16;
         bot_fade.colored_vertex(pos2(rect.left(), yb), soft);
         bot_fade.colored_vertex(pos2(rect.right(), yb), soft);
         bot_fade.colored_vertex(rect.left_bottom(), opaque);
@@ -836,7 +832,7 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
         bot_fade.add_triangle(1, 3, 2);
         p.add(egui::Shape::mesh(bot_fade));
         let mut top_fade = egui::Mesh::default();
-        let yt = rect.top() + rect.height() * 0.10;
+        let yt = rect.top() + rect.height() * 0.08;
         top_fade.colored_vertex(rect.left_top(), opaque);
         top_fade.colored_vertex(rect.right_top(), opaque);
         top_fade.colored_vertex(pos2(rect.left(), yt), soft);
@@ -845,10 +841,9 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
         top_fade.add_triangle(1, 3, 2);
         p.add(egui::Shape::mesh(top_fade));
     } else {
-        // Keep the cream collage readable if the user explicitly switches back to Dark mode.
         let mut scrim = egui::Mesh::default();
         let l = theme::with_alpha(bg, 0.90);
-        let mid = theme::with_alpha(bg, 0.56);
+        let mid = theme::with_alpha(bg, 0.52);
         let xm = rect.left() + rect.width() * 0.56;
         scrim.colored_vertex(rect.left_top(), l);
         scrim.colored_vertex(rect.left_bottom(), l);
@@ -863,19 +858,29 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
         p.add(egui::Shape::mesh(scrim));
     }
 
-    // Place typography cleanly in the uncluttered left archival cream margin with full line-box clearance.
-    let tx = rect.left() + if narrow { 6.0 } else { 18.0 };
-    let issue_y = rect.top() + if narrow { 8.0 } else { 14.0 };
+    // Minimal editorial top row inside the cover so DAN / SIC sits high like a magazine masthead.
+    let tx = rect.left() + if narrow { 16.0 } else { 22.0 };
+    let top_y = rect.top() + if narrow { 10.0 } else { 14.0 };
+    if narrow {
+        let search_r = Rect::from_min_size(pos2(tx, top_y), vec2(34.0, 34.0));
+        let sr = ui.interact(search_r, ui.scope_id().with("dansic-home-search"), Sense::click());
+        let hover = if sr.hovered() { 0.14 } else { 0.08 };
+        p.circle_filled(search_r.center(), 16.0, theme::with_alpha(ink, hover));
+        widgets::icon_at(ui, search_r.center(), icon::SEARCH, 16.0, ink);
+        if sr.clicked() {
+            app.actions.push(Action::Go(Page::Search(String::new())));
+        }
+    }
     p.text(
-        pos2(tx, issue_y),
-        Align2::LEFT_TOP,
-        "ISSUE No. 012  ·  DEC 2026",
+        pos2(rect.right() - if narrow { 16.0 } else { 22.0 }, top_y + 2.0),
+        Align2::RIGHT_TOP,
+        "ISSUE No. 012\nDEC 2026",
         theme::semibold(9.5),
         sub_ink,
     );
 
-    let mast_sz = if narrow { 50.0 } else { 64.0 };
-    let ty = issue_y + if narrow { 18.0 } else { 22.0 } + m.drift_y * 0.14;
+    let mast_sz = if narrow { 56.0 } else { 68.0 };
+    let ty = top_y + if narrow { 38.0 } else { 22.0 } + m.drift_y * 0.14;
     let dan = p.layout_no_wrap("DAN".to_owned(), theme::display(mast_sz), ink);
     let dan_h = dan.size().y;
     p.galley(pos2(tx, ty), dan, ink);
@@ -884,25 +889,120 @@ fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
     let sic_bottom = sic_y + sic.size().y;
     p.galley(pos2(tx, sic_y), sic, ink);
 
-    let tag_y = sic_bottom + if narrow { 10.0 } else { 12.0 };
-    p.text(
-        pos2(tx, tag_y),
-        Align2::LEFT_TOP,
-        "Music is not just\nsomething you hear.\nIt is something you feel.",
-        theme::display_italic(if narrow { 12.0 } else { 13.5 }),
-        sub_ink,
-    );
+    let tag_g = p.layout_no_wrap("Music is not just\nsomething you hear.\nIt is something you feel.".to_owned(), theme::display_italic(if narrow { 11.5 } else { 13.0 }), sub_ink);
+    let tag_y = sic_bottom + 8.0;
+    let tag_bottom = tag_y + tag_g.size().y;
+    p.galley(pos2(tx, tag_y), tag_g, sub_ink);
 
+    let feat_y = tag_bottom + if narrow { 16.0 } else { 18.0 };
+    let l1 = p.layout_no_wrap("The Sound".to_owned(), theme::display(if narrow { 25.0 } else { 28.0 }), ink);
+    let l1_h = l1.size().y;
+    p.galley(pos2(tx, feat_y), l1, ink);
+    let l2 = p.layout_no_wrap("of Winter".to_owned(), theme::display_italic(if narrow { 25.0 } else { 28.0 }), ink);
+    let l2_bottom = feat_y + l1_h * 0.84 + l2.size().y;
+    p.galley(pos2(tx, feat_y + l1_h * 0.84), l2, ink);
+    p.text(pos2(tx, l2_bottom + 6.0), Align2::LEFT_TOP, "— Editorial Feature →", theme::semibold(10.0), sub_ink);
+
+    ui.add_space(4.0);
+}
+
+fn dansic_editorial_selection(app: &mut App, ui: &mut Ui) {
+    let pick = if let Some(cur) = app.current() {
+        Some((cur.title.clone(), cur.artist_line(), cur.thumbs.last().map(|th| th.url.clone()), Some(cur.clone()), Some(Target::Song(cur.clone()))))
+    } else if let Some(h) = &app.home {
+        h.shelves.iter().find_map(|s| match &s.kind {
+            ShelfKind::Songs { tracks, .. } => tracks.first().map(|t| (t.title.clone(), t.artist_line(), t.thumbs.last().map(|th| th.url.clone()), Some(t.clone()), Some(Target::Song(t.clone())))),
+            ShelfKind::Cards(cards) => cards.first().map(|c| (c.title.clone(), c.subtitle.clone(), c.thumbs.last().map(|th| th.url.clone()), None, Some(c.target.clone()))),
+        })
+    } else {
+        None
+    };
+    let Some((title, sub, thumb, track, target)) = pick else { return };
+    let playing = track.as_ref().is_some_and(|t| app.playing_song().is(&t.id) && app.playing());
+    let w = ui.available_width();
+    let narrow = w < 520.0;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Editor's Selection").font(theme::display(20.0)).color(theme::text()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui.add(egui::Label::new(RichText::new("See all →").font(theme::regular(11.5)).color(theme::text_dim())).sense(Sense::click()));
+            if r.clicked() {
+                app.actions.push(Action::Go(Page::Explore));
+            }
+        });
+    });
+    ui.add_space(6.0);
+    let card_h = if narrow { 102.0 } else { 112.0 };
+    let (full, resp) = ui.allocate_exact_size(vec2(w, card_h), Sense::click());
+    let p = ui.painter();
+
+    // Left: album square + glossy vinyl disc peeking to the right.
+    let art_s = card_h - 8.0;
+    let art_r = Rect::from_min_size(pos2(full.left(), full.top() + 4.0), Vec2::splat(art_s));
+    let disc_r = art_s * 0.44;
+    let disc_c = pos2(art_r.right() + disc_r * 0.16, art_r.center().y);
+    let panel_left = art_r.right() + if narrow { 10.0 } else { 18.0 };
+    let panel_r = Rect::from_min_max(pos2(panel_left, full.top() + 6.0), pos2(full.right(), full.bottom() - 6.0));
+    p.rect_filled(panel_r, 10.0, Color32::from_rgb(20, 19, 22));
+    p.rect_stroke(panel_r, 10.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.08)), egui::StrokeKind::Inside);
+
+    // Glossy vinyl behind cover edge and slightly overlapping panel edge.
+    p.circle_filled(disc_c, disc_r, Color32::from_rgb(14, 14, 16));
+    p.circle_stroke(disc_c, disc_r * 0.80, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.16)));
+    p.circle_stroke(disc_c, disc_r * 0.62, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.12)));
+    p.circle_filled(disc_c, disc_r * 0.25, Color32::from_rgb(217, 79, 33));
+    p.circle_filled(disc_c, disc_r * 0.07, Color32::from_rgb(14, 14, 16));
+
+    p.rect_filled(art_r, 8.0, Color32::from_rgb(36, 33, 30));
+    if let Some(url) = thumb.as_deref() {
+        widgets::paint_remote(ui, url, art_r, 8.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+
+    let play_d = 38.0;
+    let play_c = pos2(panel_r.right() - play_d * 0.5 - 12.0, panel_r.center().y);
+    let play_r = Rect::from_center_size(play_c, Vec2::splat(play_d));
+    let text_left = disc_c.x + disc_r * 0.55 + 10.0;
+    let text_w = (play_r.left() - text_left - 8.0).max(40.0);
+    let mut tj = egui::text::LayoutJob::simple(title, theme::display(if narrow { 16.0 } else { 19.0 }), Color32::from_rgb(246, 241, 232), text_w);
+    tj.wrap.max_rows = 1;
+    let tg = p.layout_job(tj);
+    p.galley(pos2(text_left, panel_r.center().y - 16.0), tg, Color32::from_rgb(246, 241, 232));
+    let mut sj = egui::text::LayoutJob::simple(sub, theme::regular(11.5), Color32::from_rgb(186, 180, 170), text_w);
+    sj.wrap.max_rows = 1;
+    let sg = p.layout_job(sj);
+    p.galley(pos2(text_left, panel_r.center().y + 6.0), sg, Color32::from_rgb(186, 180, 170));
+
+    let cream = Color32::from_rgb(239, 232, 219);
+    p.circle_filled(play_r.center(), play_d * 0.5, cream);
+    widgets::icon_at(ui, play_r.center(), if playing { icon::PAUSE } else { icon::PLAY }, 16.0, Color32::from_rgb(20, 20, 20));
+    let play_resp = ui.interact(play_r, ui.scope_id().with("dansic-editorial-play"), Sense::click());
+    if play_resp.clicked() {
+        if let Some(t) = track {
+            if app.playing_song().is(&t.id) {
+                app.actions.push(Action::TogglePlay);
+            } else {
+                app.actions.push(Action::Play(vec![t], 0));
+            }
+        } else if let Some(tgt) = target {
+            app.actions.push(Action::Open(tgt));
+        }
+    } else if resp.clicked()
+        && let Some(tgt) = target
+    {
+        app.actions.push(Action::Open(tgt));
+    }
     ui.add_space(10.0);
 }
+
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
     dansic_editorial_hero(app, ui);
+    dansic_editorial_selection(app, ui);
     if let Some(h) = &app.home
         && !h.chips.is_empty()
     {
-        ui.add_space(4.0);
+        ui.add_space(2.0);
         ui.label(RichText::new("For Your Mood").font(theme::display(20.0)).color(theme::text()));
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+        let any_sel = h.chips.iter().any(|c| c.selected);
         let g = arrive::group(ui, "home-chips");
         egui::ScrollArea::horizontal()
             .id_salt("home-mood-chips")
@@ -911,7 +1011,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (i, c) in h.chips.iter().enumerate() {
-                        if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), c.selected)).clicked() {
+                        let highlight = c.selected || (!any_sel && i == 0);
+                        if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), highlight)).clicked() {
                             let params = if c.selected { None } else { c.params.clone() };
                             app.actions.push(Action::HomeChip(params));
                         }
@@ -1066,9 +1167,30 @@ fn cards_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, id:
     let g = arrive::group(ui, id);
     let (l, r) = arrive::item(ui, g, 0, 10.0, |ui| widgets::shelf_header_menu(ui, title, strap, thumb, Some(shelf_arrows(ui, id, false)), hide));
     let nudge = r as i32 - l as i32;
-    let row: Vec<(usize, &Card, f32)> = cards.iter().enumerate().map(|(i, &c)| (i, c, card_width(c, widescreen))).collect();
+    let avail = ui.available_width();
+    let compact = avail < 520.0;
+    let gap = if compact { 10.0 } else { 18.0 };
+    let sq = if compact { ((avail - gap * 2.0) / 3.0).clamp(104.0, 128.0) } else { CARD };
+    let row: Vec<(usize, &Card, f32)> = cards
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let w = if compact { sq } else { card_width(c, widescreen) };
+            (i, c, w)
+        })
+        .collect();
     let widths: Vec<f32> = row.iter().map(|(_, _, w)| *w).collect();
-    h_scroll_widths(ui, id, nudge, &widths, 18.0, |ui| draw_card_row(ui, liked, acts, g, &row));
+    h_scroll_widths(ui, id, nudge, &widths, gap, |ui| {
+        if compact {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &(i, c, w) in &row {
+                let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
+                arrive::item(ui, g, 1 + i, 12.0, |ui| card_sized(ui, c, vec2(w, w), false, is_liked, None, acts));
+            }
+        } else {
+            draw_card_row(ui, liked, acts, g, &row);
+        }
+    });
 }
 
 /// The speed dial shelf: the same cards in two rows, so a page shows twice as many. Its

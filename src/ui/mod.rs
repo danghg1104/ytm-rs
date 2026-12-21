@@ -3016,7 +3016,7 @@ impl eframe::App for App {
             egui::Panel::bottom("mobile_nav")
                 .resizable(false)
                 .exact_size(58.0)
-                .frame(egui::Frame::new().fill(theme::with_alpha(look.solid(), 0.97)))
+                .frame(egui::Frame::new().fill(Color32::TRANSPARENT))
                 .show_separator_line(false)
                 .show(ui, |ui| shell::mobile_nav_bar(self, ui));
         }
@@ -3178,10 +3178,16 @@ impl eframe::App for App {
                     // The page is one place in either arrangement, so where it's scrolled to (and
                     // the rest of what it remembers) stays when a theme switches between them.
                     let page_id = egui::Id::unique("main-page");
+                    let editorial_home = mobile_portrait && self.page == Page::Home;
                     if !under_top && !under_bar {
                         self.page_insets = [0.0, 0.0];
-                        let back = shell::top_bar(self, ui);
-                        ui.add_space(6.0);
+                        let back = if editorial_home {
+                            egui::Rect::NOTHING
+                        } else {
+                            let r = shell::top_bar(self, ui);
+                            ui.add_space(6.0);
+                            r
+                        };
                         ui.scope_builder(egui::UiBuilder::new().scope_id(page_id), |ui| pages::page(self, ui, now));
                         return back;
                     }
