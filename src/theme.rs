@@ -100,7 +100,7 @@ pub fn menu_fill() -> Color32 {
         return c;
     }
     if light() {
-        return Color32::WHITE;
+        return crate::preset::active().solid();
     }
     let look = &crate::preset::active().app;
     // See-through only when what's behind is really frosted: menus have to stay readable.
@@ -116,7 +116,7 @@ pub fn menu_fill_solid() -> Color32 {
         return c;
     }
     if light() {
-        return Color32::WHITE;
+        return crate::preset::active().solid();
     }
     let look = &crate::preset::active().app;
     let color = crate::preset::hex(&look.menu_color).unwrap_or(Color32::from_rgb(38, 34, 42));

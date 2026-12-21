@@ -705,6 +705,8 @@ fn cover_uv(img_aspect: f32, box_aspect: f32, y_bias: f32, zoom: f32) -> Rect {
 const DANSIC_HOME_HERO: &[u8] = include_bytes!("../../assets/themes/dansic/home_hero.jpg");
 const DANSIC_EXPLORE_HERO: &[u8] = include_bytes!("../../assets/themes/dansic/explore_hero.jpg");
 const DANSIC_LIBRARY_PAPER: &[u8] = include_bytes!("../../assets/themes/dansic/library_paper.jpg");
+const DANSIC_SELECTION_CARD: &[u8] = include_bytes!("../../assets/themes/dansic/selection_card.jpg");
+const DANSIC_VINYL_DISC: &[u8] = include_bytes!("../../assets/themes/dansic/vinyl_disc.jpg");
 
 /// Crisp concave 4-point editorial sparkle star.
 pub(super) fn paint_sparkle(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
@@ -931,36 +933,40 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui) {
         });
     });
     ui.add_space(6.0);
-    let card_h = if narrow { 102.0 } else { 112.0 };
+    let card_h = if narrow { 104.0 } else { 114.0 };
     let (full, resp) = ui.allocate_exact_size(vec2(w, card_h), Sense::click());
     let p = ui.painter();
 
-    // Left: album square + glossy vinyl disc peeking to the right.
-    let art_s = card_h - 8.0;
-    let art_r = Rect::from_min_size(pos2(full.left(), full.top() + 4.0), Vec2::splat(art_s));
+    // Real scanned torn charcoal-paper card on warm cream (#EFE8DB), zero flat coded rectangle.
+    let art_s = card_h - 14.0;
+    let art_r = Rect::from_min_size(pos2(full.left() + 2.0, full.top() + 7.0), Vec2::splat(art_s));
     let disc_r = art_s * 0.44;
-    let disc_c = pos2(art_r.right() + disc_r * 0.16, art_r.center().y);
-    let panel_left = art_r.right() + if narrow { 10.0 } else { 18.0 };
-    let panel_r = Rect::from_min_max(pos2(panel_left, full.top() + 6.0), pos2(full.right(), full.bottom() - 6.0));
-    p.rect_filled(panel_r, 10.0, Color32::from_rgb(20, 19, 22));
-    p.rect_stroke(panel_r, 10.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.08)), egui::StrokeKind::Inside);
+    // Place the vinyl cleanly in the light cream margin right of the cover so the ENTIRE disc reads clearly.
+    let disc_c = pos2(art_r.right() + disc_r * 0.30, art_r.center().y);
+    let panel_left = disc_c.x + disc_r * 0.58;
+    let panel_r = Rect::from_min_max(pos2(panel_left, full.top()), pos2(full.right(), full.bottom()));
+    if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
+        let uv = cover_uv(760.0 / 428.0, panel_r.width() / panel_r.height().max(1.0), 0.5, 1.08);
+        egui::Image::from_texture(&tex).uv(uv).corner_radius(6.0).paint_at(ui, panel_r);
+    } else {
+        p.rect_filled(panel_r, 8.0, Color32::from_rgb(20, 19, 22));
+    }
 
-    // Glossy vinyl behind cover edge and slightly overlapping panel edge.
-    p.circle_filled(disc_c, disc_r, Color32::from_rgb(14, 14, 16));
-    p.circle_stroke(disc_c, disc_r * 0.80, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.16)));
-    p.circle_stroke(disc_c, disc_r * 0.62, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.12)));
-    p.circle_filled(disc_c, disc_r * 0.25, Color32::from_rgb(217, 79, 33));
-    p.circle_filled(disc_c, disc_r * 0.07, Color32::from_rgb(14, 14, 16));
+    // Real glossy studio vinyl photograph (100% real image asset, zero coded circles).
+    let disc_box = Rect::from_center_size(disc_c, Vec2::splat(disc_r * 2.0));
+    if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-vinyl-disc", DANSIC_VINYL_DISC) {
+        egui::Image::from_texture(&tex).corner_radius(egui::CornerRadius::same(disc_r.round() as u8)).paint_at(ui, disc_box);
+    }
 
-    p.rect_filled(art_r, 8.0, Color32::from_rgb(36, 33, 30));
+    p.rect_filled(art_r, 6.0, Color32::from_rgb(36, 33, 30));
     if let Some(url) = thumb.as_deref() {
-        widgets::paint_remote(ui, url, art_r, 8.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        widgets::paint_remote(ui, url, art_r, 6.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 
     let play_d = 38.0;
-    let play_c = pos2(panel_r.right() - play_d * 0.5 - 12.0, panel_r.center().y);
+    let play_c = pos2(panel_r.right() - play_d * 0.5 - 16.0, panel_r.center().y);
     let play_r = Rect::from_center_size(play_c, Vec2::splat(play_d));
-    let text_left = disc_c.x + disc_r * 0.55 + 10.0;
+    let text_left = panel_r.left() + 18.0;
     let text_w = (play_r.left() - text_left - 8.0).max(40.0);
     let mut tj = egui::text::LayoutJob::simple(title, theme::display(if narrow { 16.0 } else { 19.0 }), Color32::from_rgb(246, 241, 232), text_w);
     tj.wrap.max_rows = 1;
@@ -973,7 +979,18 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui) {
 
     let cream = Color32::from_rgb(239, 232, 219);
     p.circle_filled(play_r.center(), play_d * 0.5, cream);
-    widgets::icon_at(ui, play_r.center(), if playing { icon::PAUSE } else { icon::PLAY }, 16.0, Color32::from_rgb(20, 20, 20));
+    let pc = play_r.center();
+    let dark = Color32::from_rgb(20, 20, 20);
+    if playing {
+        p.rect_filled(Rect::from_center_size(pc + vec2(-3.5, 0.0), vec2(3.5, 12.0)), 1.0, dark);
+        p.rect_filled(Rect::from_center_size(pc + vec2(3.5, 0.0), vec2(3.5, 12.0)), 1.0, dark);
+    } else {
+        p.add(egui::Shape::convex_polygon(
+            vec![pc + vec2(-4.5, -7.0), pc + vec2(7.0, 0.0), pc + vec2(-4.5, 7.0)],
+            dark,
+            egui::Stroke::NONE,
+        ));
+    }
     let play_resp = ui.interact(play_r, ui.scope_id().with("dansic-editorial-play"), Sense::click());
     if play_resp.clicked() {
         if let Some(t) = track {
@@ -3104,7 +3121,9 @@ pub(super) fn settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
     ctx.move_to_top(layer);
     // The sheet stops above the player bar so the bar stays usable, but its scrim covers the
     // whole window so the bar does not remain visually bright under Settings.
-    ctx.layer_painter(layer).rect_filled(ctx.content_rect(), 0.0, theme::shade(0.45 * e));
+    // On light archival themes keep the scrim subtle so the bottom player bar & nav stay warm instead of muddy grey.
+    let scrim_a = if theme::light() { 0.16 * e } else { 0.45 * e };
+    ctx.layer_painter(layer).rect_filled(ctx.content_rect(), 0.0, theme::shade(scrim_a));
     egui::Area::new(egui::Id::unique("settings-sheet")).order(egui::Order::Middle).fixed_pos(region.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(region);
         // The app shows through, dimmed, and a click on it closes Settings.
