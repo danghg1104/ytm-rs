@@ -247,6 +247,26 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
     if themed && app.ambient_light && !crate::media::is_power_save() && app.shown_video().is_some() {
         paint_glow(app, ui, rect, clip);
     }
+    // Editorial torn cobalt collage, subtle sparkles, and burnt-orange barcode sticker tucked behind controls.
+    if themed && !crate::media::is_power_save() && app.shown_video().is_none() {
+        let cobalt = Color32::from_rgb(29, 78, 216);
+        let orange = Color32::from_rgb(217, 79, 33);
+        super::pages::paint_torn_ribbon(
+            &painter,
+            pos2(rect.left() - 24.0, rect.bottom() - rect.height() * 0.24),
+            pos2(rect.right() + 24.0, rect.top() + rect.height() * 0.26),
+            rect.height() * 0.19,
+            theme::with_alpha(cobalt, 0.20),
+            63,
+        );
+        super::pages::paint_sparkle(&painter, pos2(rect.right() - 42.0, rect.top() + 86.0), 8.0, theme::with_alpha(Color32::WHITE, 0.55));
+        super::pages::paint_sparkle(&painter, pos2(rect.left() + 34.0, rect.bottom() - 128.0), 6.0, theme::with_alpha(Color32::WHITE, 0.40));
+        let bc_w = 104.0;
+        let bc_h = 46.0;
+        let bc_bottom = rect.bottom() - if app.fullscreen { 22.0 } else { app.bar_height() + 14.0 };
+        let bc = Rect::from_min_size(pos2(rect.right() - bc_w - 14.0, bc_bottom - bc_h), vec2(bc_w, bc_h));
+        super::pages::paint_editorial_barcode(&painter, bc, theme::with_alpha(orange, 0.88), Color32::from_rgb(16, 14, 14));
+    }
     if app.visualizer && !crate::media::is_power_save() && app.playing() && app.shown_video().is_none() {
         visualizer(app, &painter, rect);
         // The bars change every ~21 ms: 30 fps, like the animated layer, without drawing
@@ -1665,7 +1685,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let (title_font, artist_font) = if np.title_lyric_font {
             (theme::lyric_font(&look.lyrics.font, np.title_weight, title_px), theme::lyric_font(&look.lyrics.font, np.artist_weight, artist_px))
         } else {
-            (theme::weighted(np.fullscreen_title_weight.filter(|_| app.fullscreen).unwrap_or(np.title_weight), title_px), theme::weighted(np.artist_weight, artist_px))
+            (theme::display(title_px.max(28.0)), theme::display_italic(artist_px.max(16.0)))
         };
         // A card around the block, joined to the cover.
         if let Some(card) = title_card {

@@ -689,82 +689,217 @@ fn dansic_hero_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(tex)
 }
 
+/// Crisp concave 4-point editorial sparkle star.
+pub(super) fn paint_sparkle(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
+    let inner = r * 0.22;
+    let pts = [
+        pos2(center.x, center.y - r),
+        pos2(center.x + inner, center.y - inner),
+        pos2(center.x + r, center.y),
+        pos2(center.x + inner, center.y + inner),
+        pos2(center.x, center.y + r),
+        pos2(center.x - inner, center.y + inner),
+        pos2(center.x - r, center.y),
+        pos2(center.x - inner, center.y - inner),
+    ];
+    let mut mesh = egui::Mesh::default();
+    let ci = mesh.vertices.len() as u32;
+    mesh.colored_vertex(center, color);
+    for pt in pts {
+        mesh.colored_vertex(pt, color);
+    }
+    for i in 0..8u32 {
+        mesh.add_triangle(ci, ci + 1 + i, ci + 1 + (i + 1) % 8);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// Organic torn-paper ribbon polygon built as a triangle strip so concave jagged edges never glitch.
+pub(super) fn paint_torn_ribbon(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, thickness: f32, color: Color32, seed: u32) {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let nx = -dy / len;
+    let ny = dx / len;
+    let steps = 18usize;
+    let hash = |i: u32, s: u32| -> f32 {
+        let mut x = i.wrapping_mul(374761393).wrapping_add(s.wrapping_mul(668265263));
+        x = (x ^ (x >> 13)).wrapping_mul(1274126177);
+        ((x ^ (x >> 16)) & 0xffff) as f32 / 65535.0
+    };
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let cx = a.x + dx * t;
+        let cy = a.y + dy * t;
+        let jag_top = (hash(i as u32, seed) - 0.5) * 9.0;
+        let jag_bot = (hash(i as u32, seed.wrapping_add(97)) - 0.5) * 9.0;
+        let top = pos2(cx + nx * (thickness * 0.5 + jag_top), cy + ny * (thickness * 0.5 + jag_top));
+        let bot = pos2(cx - nx * (thickness * 0.5 + jag_bot), cy - ny * (thickness * 0.5 + jag_bot));
+        mesh.colored_vertex(top, color);
+        mesh.colored_vertex(bot, color);
+    }
+    for i in 0..steps as u32 {
+        let v = i * 2;
+        mesh.add_triangle(v, v + 1, v + 2);
+        mesh.add_triangle(v + 1, v + 3, v + 2);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// Editorial burnt-orange barcode sticker for Now Playing (procedural crisp bars, zero image asset).
+pub(super) fn paint_editorial_barcode(p: &egui::Painter, rect: Rect, bg: Color32, ink: Color32) {
+    p.rect_filled(rect, 3.0, bg);
+    let inner = rect.shrink2(vec2(7.0, 5.0));
+    let bar_h = (inner.height() - 10.0).max(8.0);
+    let mut x = inner.left();
+    let mut idx = 0u32;
+    while x < inner.right() - 2.0 {
+        let w = match (idx * 7 + 3) % 5 {
+            0 => 3.0,
+            1 | 2 => 1.5,
+            _ => 2.2,
+        };
+        let gap = if idx.is_multiple_of(3) { 2.4 } else { 1.4 };
+        if x + w <= inner.right() {
+            p.rect_filled(Rect::from_min_size(pos2(x, inner.top()), vec2(w, bar_h)), 0.0, ink);
+        }
+        x += w + gap;
+        idx += 1;
+    }
+    p.text(
+        pos2(inner.center().x, inner.bottom()),
+        Align2::CENTER_BOTTOM,
+        "2026-012-DANSIC",
+        theme::semibold(7.5),
+        ink,
+    );
+}
+
+fn paper_grain_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("dansic-paper-grain-tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return tex;
+    }
+    let n = 128usize;
+    let mut pixels = vec![0u8; n * n * 4];
+    let mut rng = 0x9E37_79B9u32;
+    for px in pixels.as_chunks_mut::<4>().0 {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        let noise = ((rng >> 24) & 0x1f) as u8;
+        px[0] = 120 + noise;
+        px[1] = 112 + noise;
+        px[2] = 98 + noise;
+        px[3] = if noise > 18 { 22 } else { 10 };
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([n, n], &pixels);
+    let tex = ctx.load_texture("dansic-paper-grain", img, egui::TextureOptions::LINEAR_REPEAT);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
 fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
     let power_save = crate::media::is_power_save();
-    let scroll_p = if power_save { 0.0 } else { (app.page_scrolled / 260.0).clamp(0.0, 1.0) };
+    let scroll_p = if power_save { 0.0 } else { (app.page_scrolled / 300.0).clamp(0.0, 1.0) };
     let m = hero_motion(scroll_p);
     let w = ui.available_width();
-    let narrow = w < 480.0;
-    let h = if narrow { 132.0 } else { 156.0 };
+    let narrow = w < 520.0;
+    let h = if narrow { 234.0 } else { 268.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
 
     let light = theme::light();
     let bg = if light { Color32::from_rgb(239, 232, 219) } else { Color32::from_rgb(17, 16, 19) };
     let ink = if light { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(245, 240, 230) };
-    let sub_ink = if light { Color32::from_rgb(84, 78, 70) } else { Color32::from_rgb(184, 180, 170) };
+    let sub_ink = if light { Color32::from_rgb(76, 70, 62) } else { Color32::from_rgb(184, 180, 170) };
     let cobalt = Color32::from_rgb(29, 78, 216);
     let orange = Color32::from_rgb(217, 79, 33);
 
-    p.rect_filled(rect, 14.0, bg);
-    p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.14)), egui::StrokeKind::Inside);
-
-    // Back torn-paper orange accent slip shifting in parallax as the user scrolls.
-    let slip = Rect::from_min_max(
-        pos2(rect.left() + rect.width() * 0.56 - m.paper_shift * 0.65, rect.top() + 18.0 + m.drift_y * 0.35),
-        pos2(rect.right() - 10.0, rect.bottom() - 12.0 + m.drift_y * 0.25),
+    p.rect_filled(rect, 16.0, bg);
+    let grain = paper_grain_texture(ui.ctx());
+    p.image(
+        grain.id(),
+        rect,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(rect.width() / 128.0, rect.height() / 128.0)),
+        Color32::WHITE,
     );
-    p.rect_filled(slip, 8.0, theme::with_alpha(orange, if light { 0.85 } else { 0.55 }));
 
-    // Emerging vinyl record behind the statue artwork (60-80% scroll reveals it).
-    let art_side = (h - 22.0) * m.art_scale.min(1.08);
-    let art_cx = rect.right() - art_side * 0.5 - if narrow { 22.0 } else { 46.0 };
-    let art_cy = rect.center().y + m.drift_y * 0.5;
-    let disc_r = art_side * 0.46;
-    let disc_cx = art_cx - disc_r * (0.25 + 0.65 * m.vinyl_reveal);
+    paint_torn_ribbon(
+        &p,
+        pos2(rect.left() + rect.width() * 0.42 - m.paper_shift * 0.5, rect.bottom() + 8.0 + m.drift_y * 0.4),
+        pos2(rect.right() + 18.0, rect.top() + 16.0 - m.drift_y * 0.3),
+        if narrow { 72.0 } else { 96.0 },
+        theme::with_alpha(cobalt, if light { 0.88 } else { 0.62 }),
+        17,
+    );
+
+    let circle_r = if narrow { 56.0 } else { 70.0 };
+    let circle_c = pos2(rect.left() + rect.width() * 0.52 - m.paper_shift * 0.4, rect.bottom() - 48.0 + m.drift_y * 0.35);
+    p.circle_filled(circle_c, circle_r, theme::with_alpha(orange, 0.92));
+
+    let art_side = (h * if narrow { 0.72 } else { 0.78 }) * m.art_scale.min(1.08);
+    let art_cx = rect.right() - art_side * 0.5 - if narrow { 14.0 } else { 36.0 };
+    let art_cy = rect.bottom() - art_side * 0.5 - 12.0 + m.drift_y * 0.5;
+    let disc_r = art_side * 0.48;
+    let disc_cx = art_cx - disc_r * (0.28 + 0.65 * m.vinyl_reveal);
     let disc_center = pos2(disc_cx, art_cy);
-    p.circle_filled(disc_center, disc_r, Color32::from_rgb(18, 18, 20));
-    p.circle_stroke(disc_center, disc_r * 0.78, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)));
-    p.circle_stroke(disc_center, disc_r * 0.58, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.12)));
-    p.circle_filled(disc_center, disc_r * 0.26, orange);
-    p.circle_filled(disc_center, disc_r * 0.08, Color32::from_rgb(18, 18, 20));
+    p.circle_filled(disc_center, disc_r, Color32::from_rgb(16, 16, 18));
+    p.circle_stroke(disc_center, disc_r * 0.82, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.16)));
+    p.circle_stroke(disc_center, disc_r * 0.64, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)));
+    p.circle_filled(disc_center, disc_r * 0.25, orange);
+    p.circle_filled(disc_center, disc_r * 0.08, Color32::from_rgb(16, 16, 18));
 
-    // Statue × Vinyl collage artwork card rising with subtle scroll scale.
     let art_rect = Rect::from_center_size(pos2(art_cx, art_cy), Vec2::splat(art_side));
-    p.rect_filled(art_rect.translate(vec2(3.0, 4.0)), 10.0, theme::shade(0.32));
+    p.rect_filled(art_rect.translate(vec2(-4.0, 5.0)).expand(4.0), 4.0, theme::shade(0.28));
+    p.rect_filled(art_rect.expand(4.0), 4.0, Color32::from_rgb(245, 240, 230));
     if let Some(tex) = dansic_hero_texture(ui.ctx()) {
-        egui::Image::from_texture(&tex).corner_radius(10.0).paint_at(ui, art_rect);
+        egui::Image::from_texture(&tex).corner_radius(3.0).paint_at(ui, art_rect);
     }
-    p.rect_stroke(art_rect, 10.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.2)), egui::StrokeKind::Inside);
 
-    // Cobalt blue editorial tape accent moving in opposite parallax.
     let tape = Rect::from_min_size(
-        pos2(art_rect.left() - 16.0 - m.paper_shift * 0.4, rect.top() + 14.0 - m.drift_y * 0.2),
-        vec2(48.0, 14.0),
+        pos2(art_rect.left() - 18.0 - m.paper_shift * 0.5, art_rect.top() + 26.0 - m.drift_y * 0.25),
+        vec2(56.0, 15.0),
     );
-    p.rect_filled(tape, 2.0, theme::with_alpha(cobalt, 0.94));
+    p.rect_filled(tape, 1.5, theme::with_alpha(cobalt, 0.96));
 
-    // Left editorial typography column.
-    let tx = rect.left() + if narrow { 16.0 } else { 22.0 };
-    let ty = rect.top() + if narrow { 18.0 } else { 24.0 } + m.drift_y * 0.25;
-    p.text(pos2(tx, ty), Align2::LEFT_TOP, "ISSUE 012 · EDITORIAL", theme::semibold(10.0), cobalt);
-    p.text(
-        pos2(tx, ty + 16.0),
-        Align2::LEFT_TOP,
-        "DANSIC",
-        theme::bold(if narrow { 28.0 } else { 36.0 }),
-        ink,
+    paint_torn_ribbon(
+        &p,
+        pos2(rect.left() - 10.0, rect.bottom() + 2.0),
+        pos2(rect.right() + 10.0, rect.bottom() - 2.0),
+        16.0,
+        if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() },
+        42,
     );
+
+    paint_sparkle(&p, pos2(rect.right() - 26.0, rect.top() + 26.0), 10.0, cobalt);
+    paint_sparkle(&p, pos2(rect.left() + rect.width() * 0.45, rect.top() + 58.0), 6.0, ink);
+
+    let tx = rect.left() + if narrow { 16.0 } else { 24.0 };
+    let ty = rect.top() + if narrow { 14.0 } else { 18.0 } + m.drift_y * 0.2;
+    let mast_sz = if narrow { 52.0 } else { 62.0 };
+    p.text(pos2(tx, ty), Align2::LEFT_TOP, "DAN", theme::display(mast_sz), ink);
+    p.text(pos2(tx, ty + mast_sz * 0.78), Align2::LEFT_TOP, "SIC", theme::display(mast_sz), ink);
+
     p.text(
-        pos2(tx, ty + if narrow { 50.0 } else { 60.0 }),
-        Align2::LEFT_TOP,
-        "The sound has a shape.",
-        theme::regular(if narrow { 12.0 } else { 13.5 }),
+        pos2(rect.right() - if narrow { 14.0 } else { 20.0 }, rect.top() + 14.0),
+        Align2::RIGHT_TOP,
+        "ISSUE No. 012\nDEC 2026",
+        theme::semibold(9.5),
         sub_ink,
     );
-    ui.add_space(10.0);
-}
 
+    let tag_y = ty + mast_sz * 1.72;
+    p.text(
+        pos2(tx, tag_y),
+        Align2::LEFT_TOP,
+        "Music is not just something\nyou hear. It is something you feel.",
+        theme::display_italic(if narrow { 12.0 } else { 13.5 }),
+        sub_ink,
+    );
+
+    p.rect_stroke(rect, 16.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.14)), egui::StrokeKind::Inside);
+    ui.add_space(12.0);
+}
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
     dansic_editorial_hero(app, ui);
     if let Some(h) = &app.home
@@ -1039,7 +1174,24 @@ fn speed_dial_two_rows(widths: &[f32], full: f32, gap: f32) -> bool {
 // ------------------------------------------------------------------ explore
 
 fn explore(app: &mut App, ui: &mut Ui, now: f64) {
-    page_title(ui, crate::tr!("nav-explore"));
+    let heading_top = ui.cursor().top();
+    page_title(ui, &format!("{}.", crate::tr!("nav-explore")));
+    ui.label(RichText::new("Discover new sounds, new stories.").font(theme::display_italic(15.0)).color(theme::text_dim()));
+    let w = ui.available_width();
+    let right_edge = ui.max_rect().right();
+    let left_edge = ui.min_rect().left();
+    paint_sparkle(ui.painter(), pos2(right_edge - 28.0, heading_top + 28.0), 9.0, Color32::from_rgb(29, 78, 216));
+    ui.add_space(6.0);
+    let band_y = ui.cursor().top();
+    paint_torn_ribbon(
+        ui.painter(),
+        pos2(left_edge - 6.0, band_y + 4.0),
+        pos2(left_edge + w + 6.0, band_y),
+        8.0,
+        theme::with_alpha(Color32::from_rgb(29, 78, 216), 0.72),
+        29,
+    );
+    ui.add_space(12.0);
     if app.explore.is_none() {
         placeholder(app, ui, now, 2, CARD);
         return;
@@ -1204,7 +1356,7 @@ fn mood(app: &mut App, ui: &mut Ui, params: &str, now: f64) {
 
 pub(super) fn page_title(ui: &mut Ui, title: &str) {
     ui.add_space(14.0);
-    ui.label(RichText::new(title).font(theme::bold(34.0)).color(theme::text()));
+    ui.label(RichText::new(title).font(theme::display(38.0)).color(theme::text()));
 }
 
 // ------------------------------------------------------------------ search
@@ -2288,7 +2440,17 @@ fn more_link(ui: &mut Ui, label: &str) -> bool {
 // ------------------------------------------------------------------ library
 
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
-    page_title(ui, tr!("nav-library"));
+    let top_rect = ui.max_rect();
+    page_title(ui, &format!("{}.", tr!("nav-library")));
+    ui.label(RichText::new("A personal archive of sound and memories.").font(theme::display_italic(15.0)).color(theme::text_dim()));
+    // Corner editorial vinyl peek + cobalt sparkle matching the My Collection poster.
+    let p = ui.painter();
+    let vc = pos2(top_rect.right() - 18.0, top_rect.top() + 34.0);
+    p.circle_filled(vc, 38.0, Color32::from_rgb(18, 18, 20));
+    p.circle_stroke(vc, 30.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)));
+    p.circle_stroke(vc, 22.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.12)));
+    p.circle_filled(vc, 10.0, Color32::from_rgb(217, 79, 33));
+    paint_sparkle(p, pos2(vc.x - 54.0, vc.y + 18.0), 8.0, Color32::from_rgb(29, 78, 216));
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
