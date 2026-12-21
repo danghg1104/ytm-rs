@@ -708,31 +708,6 @@ const DANSIC_LIBRARY_PAPER: &[u8] = include_bytes!("../../assets/themes/dansic/l
 const DANSIC_SELECTION_CARD: &[u8] = include_bytes!("../../assets/themes/dansic/selection_card.png");
 const DANSIC_VINYL_DISC: &[u8] = include_bytes!("../../assets/themes/dansic/vinyl_disc.png");
 
-/// Crisp concave 4-point editorial sparkle star.
-pub(super) fn paint_sparkle(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
-    let inner = r * 0.22;
-    let pts = [
-        pos2(center.x, center.y - r),
-        pos2(center.x + inner, center.y - inner),
-        pos2(center.x + r, center.y),
-        pos2(center.x + inner, center.y + inner),
-        pos2(center.x, center.y + r),
-        pos2(center.x - inner, center.y + inner),
-        pos2(center.x - r, center.y),
-        pos2(center.x - inner, center.y - inner),
-    ];
-    let mut mesh = egui::Mesh::default();
-    let ci = mesh.vertices.len() as u32;
-    mesh.colored_vertex(center, color);
-    for pt in pts {
-        mesh.colored_vertex(pt, color);
-    }
-    for i in 0..8u32 {
-        mesh.add_triangle(ci, ci + 1 + i, ci + 1 + (i + 1) % 8);
-    }
-    p.add(egui::Shape::mesh(mesh));
-}
-
 /// Organic torn-paper ribbon polygon built as a triangle strip so concave jagged edges never glitch.
 pub(super) fn paint_torn_ribbon(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, thickness: f32, color: Color32, seed: u32) {
     let dx = b.x - a.x;
@@ -764,35 +739,6 @@ pub(super) fn paint_torn_ribbon(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2,
         mesh.add_triangle(v + 1, v + 3, v + 2);
     }
     p.add(egui::Shape::mesh(mesh));
-}
-
-/// Editorial burnt-orange barcode sticker for Now Playing (procedural crisp bars, zero image asset).
-pub(super) fn paint_editorial_barcode(p: &egui::Painter, rect: Rect, bg: Color32, ink: Color32) {
-    p.rect_filled(rect, 3.0, bg);
-    let inner = rect.shrink2(vec2(7.0, 5.0));
-    let bar_h = (inner.height() - 10.0).max(8.0);
-    let mut x = inner.left();
-    let mut idx = 0u32;
-    while x < inner.right() - 2.0 {
-        let w = match (idx * 7 + 3) % 5 {
-            0 => 3.0,
-            1 | 2 => 1.5,
-            _ => 2.2,
-        };
-        let gap = if idx.is_multiple_of(3) { 2.4 } else { 1.4 };
-        if x + w <= inner.right() {
-            p.rect_filled(Rect::from_min_size(pos2(x, inner.top()), vec2(w, bar_h)), 0.0, ink);
-        }
-        x += w + gap;
-        idx += 1;
-    }
-    p.text(
-        pos2(inner.center().x, inner.bottom()),
-        Align2::CENTER_BOTTOM,
-        "2026-012-DANSIC",
-        theme::semibold(7.5),
-        ink,
-    );
 }
 
 fn layout_tracked(p: &egui::Painter, text: &str, font_id: egui::FontId, color: Color32, tracking: f32) -> std::sync::Arc<egui::Galley> {
@@ -856,16 +802,25 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
         top_fade.add_triangle(0, 1, 2);
         top_fade.add_triangle(1, 3, 2);
         p.add(egui::Shape::mesh(top_fade));
-        // Subtle lower cream feather only at the far bottom edge to keep the next row heading legible over dark marble.
+        // Smooth organic bottom fade all the way to opaque cream (alpha 1.0) so no horizontal seam shows above Editor's Selection.
         let mut bot_fade = egui::Mesh::default();
-        let yb = rect.bottom() - rect.height() * 0.07;
+        let yb = rect.bottom() - rect.height() * 0.22;
         bot_fade.colored_vertex(pos2(rect.left(), yb), soft);
         bot_fade.colored_vertex(pos2(rect.right(), yb), soft);
-        bot_fade.colored_vertex(rect.left_bottom(), theme::with_alpha(bg, 0.72));
-        bot_fade.colored_vertex(rect.right_bottom(), theme::with_alpha(bg, 0.72));
+        bot_fade.colored_vertex(rect.left_bottom(), bg);
+        bot_fade.colored_vertex(rect.right_bottom(), bg);
         bot_fade.add_triangle(0, 1, 2);
         bot_fade.add_triangle(1, 3, 2);
         p.add(egui::Shape::mesh(bot_fade));
+        // Soft ragged torn-paper feather along the lower transition into Editor's Selection.
+        paint_torn_ribbon(
+            &p,
+            pos2(rect.left() - 8.0, rect.bottom() + 2.0),
+            pos2(rect.right() + 8.0, rect.bottom() - 2.0),
+            18.0,
+            theme::with_alpha(bg, 0.94),
+            71,
+        );
     } else {
         let mut scrim = egui::Mesh::default();
         let l = theme::with_alpha(bg, 0.90);

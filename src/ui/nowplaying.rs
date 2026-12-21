@@ -248,25 +248,30 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
     if themed && app.ambient_light && !crate::media::is_power_save() && app.shown_video().is_some() {
         paint_glow(app, ui, rect, clip);
     }
-    // Editorial torn cobalt collage, subtle sparkles, and burnt-orange barcode sticker tucked behind controls.
-    if themed && !crate::media::is_power_save() && app.shown_video().is_none() {
-        let cobalt = Color32::from_rgb(29, 78, 216);
-        let orange = Color32::from_rgb(217, 79, 33);
-        super::pages::paint_torn_ribbon(
-            &painter,
-            pos2(rect.left() - 24.0, rect.bottom() - rect.height() * 0.24),
-            pos2(rect.right() + 24.0, rect.top() + rect.height() * 0.26),
-            rect.height() * 0.19,
-            theme::with_alpha(cobalt, 0.20),
-            63,
-        );
-        super::pages::paint_sparkle(&painter, pos2(rect.right() - 42.0, rect.top() + 86.0), 8.0, theme::with_alpha(Color32::WHITE, 0.55));
-        super::pages::paint_sparkle(&painter, pos2(rect.left() + 34.0, rect.bottom() - 128.0), 6.0, theme::with_alpha(Color32::WHITE, 0.40));
-        let bc_w = 104.0;
-        let bc_h = 46.0;
-        let bc_bottom = rect.bottom() - if app.fullscreen { 22.0 } else { app.bar_height() + 14.0 };
-        let bc = Rect::from_min_size(pos2(rect.right() - bc_w - 14.0, bc_bottom - bc_h), vec2(bc_w, bc_h));
-        super::pages::paint_editorial_barcode(&painter, bc, theme::with_alpha(orange, 0.88), Color32::from_rgb(16, 14, 14));
+    // Real dark vintage editorial torn-paper collage backdrop (zero coded diagonal stripe or barcode over lyrics).
+    if themed && app.shown_video().is_none() {
+        let id = egui::Id::unique("dansic-np-collage-bg-tex");
+        let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+            let bytes = include_bytes!("../../assets/themes/dansic/nowplaying_bg.jpg");
+            let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+            let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            let handle = ui.ctx().load_texture("dansic-np-collage-bg", color, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.insert_temp(id, handle.clone()));
+            Some(handle)
+        });
+        if let Some(tex) = tex {
+            let img_aspect = 720.0 / 1280.0;
+            let box_aspect = rect.width() / rect.height().max(1.0);
+            let (u_span, v_span) = if img_aspect > box_aspect {
+                ((box_aspect / img_aspect).clamp(0.1, 1.0), 1.0)
+            } else {
+                (1.0, (img_aspect / box_aspect).clamp(0.1, 1.0))
+            };
+            let u0 = (1.0 - u_span) * 0.5;
+            let v0 = (1.0 - v_span) * 0.5;
+            let uv = Rect::from_min_max(pos2(u0, v0), pos2(u0 + u_span, v0 + v_span));
+            painter.image(tex.id(), rect, uv, theme::with_alpha(Color32::WHITE, 0.88 * shows));
+        }
     }
     if app.visualizer && !crate::media::is_power_save() && app.playing() && app.shown_video().is_none() {
         visualizer(app, &painter, rect);
@@ -864,49 +869,7 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         // card room), by it once stacked. It fades between the two rather than moving, or it
         // would cross the panel coming in.
         card_at = if glide < 0.5 { content } else { card_panel };
-        if !app.fullscreen && glide > 0.5 {
-            let status = app.audio.status.clone();
-            let total = status.duration().map_or(0.0, |d| d.as_secs_f32());
-            let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
-            let tr = Rect::from_min_size(pos2(content.left() + 18.0, col_panel.bottom() + 4.0), vec2((content.width() - 36.0).max(160.0), 74.0));
-            let font = theme::semibold(11.5);
-            let dim = theme::with_alpha(Color32::WHITE, 0.78);
-            let seek_hit = Rect::from_min_size(pos2(tr.left(), tr.top()), vec2(tr.width(), 22.0));
-            seek_line(app, ui, seek_hit, ui.scope_id().with("np-portrait-seek"), (pos, total), app.accent_color());
-            widgets::time_at(ui, pos2(tr.left(), seek_hit.bottom() + 2.0), egui::Align2::LEFT_TOP, &super::fmt_time(pos as u32), font.clone(), dim);
-            widgets::time_at(ui, pos2(tr.right(), seek_hit.bottom() + 2.0), egui::Align2::RIGHT_TOP, &super::fmt_end(pos, total, app.time_left), font, dim);
-
-            let row_y = tr.bottom() - 18.0;
-            let cx = tr.center().x;
-            let step = (tr.width() * 0.19).clamp(44.0, 72.0);
-            let (rep_glyph, rep_on) = match app.queue.repeat {
-                super::Repeat::Off => (icon::REPEAT, false),
-                super::Repeat::All => (icon::REPEAT, true),
-                super::Repeat::One => (icon::REPEAT_1, true),
-            };
-            if cover_glyph(ui, pos2(cx - step * 2.0, row_y), icon::SHUFFLE, 19.0, "np-p-shuffle", crate::tr!("ui-shuffle"), app.queue.shuffled()).clicked() {
-                app.toggle_shuffle();
-            }
-            if cover_glyph(ui, pos2(cx - step, row_y), icon::SKIP_BACK, 24.0, "np-p-prev", crate::tr!("ui-previous"), false).clicked() {
-                app.prev();
-            }
-            let play_r = Rect::from_center_size(pos2(cx, row_y), Vec2::splat(44.0));
-            let pr = named(ui.interact(play_r, ui.scope_id().with("np-p-play"), Sense::click()), if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().circle_filled(play_r.center(), 21.0, Color32::WHITE);
-            widgets::icon_at(ui, play_r.center(), if app.playing() { icon::PAUSE } else { icon::PLAY }, 20.0, Color32::from_rgb(18, 17, 20));
-            if pr.clicked() {
-                app.actions.push(Action::TogglePlay);
-            }
-            if cover_glyph(ui, pos2(cx + step, row_y), icon::SKIP_FORWARD, 24.0, "np-p-next", crate::tr!("ui-next"), false).clicked() {
-                app.next();
-            }
-            if cover_glyph(ui, pos2(cx + step * 2.0, row_y), rep_glyph, 19.0, "np-p-repeat", crate::tr!("ui-repeat"), rep_on).clicked() {
-                app.queue.repeat = app.queue.repeat.next();
-            }
-            Rect::from_min_max(pos2(content.left(), (tr.bottom() + 8.0).min(content.bottom())), content.max)
-        } else {
-            Rect::from_min_max(pos2(content.left(), (col_panel.bottom() + 12.0).min(content.bottom())), content.max)
-        }
+        Rect::from_min_max(pos2(content.left(), (col_panel.bottom() + 8.0).min(content.bottom())), content.max)
     } else {
         // Cover column, on the preset's side; it glides to the center as the panel leaves.
         let frac = match look.now_playing.panel_frac {
@@ -1081,7 +1044,8 @@ fn is_portrait(content: Vec2, was: bool) -> bool {
 /// card for the song goes: under the cover, or over it with `info_card_top`, at its left edge.
 fn portrait_panel(look: &crate::preset::Preset, content: Rect, fullscreen: bool) -> (Rect, f32, Rect) {
     let np = &look.now_playing;
-    let text_h = if !np.shows_info_card(fullscreen) && np.shows_title(fullscreen) {
+    // In portrait non-fullscreen mode, keep only the spinning vinyl disc (bottom player bar already holds title/artist/controls).
+    let text_h = if fullscreen && !np.shows_info_card(fullscreen) && np.shows_title(fullscreen) {
         let [title_px, artist_px] = np.fullscreen_text_px.filter(|_| fullscreen).unwrap_or([np.title_px, np.artist_px]);
         match np.fullscreen_title_card.filter(|_| fullscreen).or(np.title_card) {
             Some(c) => title_px * 1.4 + artist_px * 1.5 + (c.pad * 2.0).max(22.0) + if c.attached { 0.0 } else { 11.0 },
@@ -1723,8 +1687,9 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let joined = title_card.is_some_and(|c| c.attached);
     let title_y = art.bottom().min(col.bottom() - title_px - artist_px - 24.0) + if joined { pad.max(12.0) } else { 22.0 };
     let line = track.artist_line();
-    // With the theme's card (`np_content` puts it in the corner), no title here.
-    if !np.shows_info_card(app.fullscreen) && np.shows_title(app.fullscreen) {
+    // In portrait non-fullscreen mode, keep only the spinning vinyl disc (no duplicate title/artist above lyrics).
+    let hide_portrait_text = stacked.is_some() && !app.fullscreen;
+    if !hide_portrait_text && !np.shows_info_card(app.fullscreen) && np.shows_title(app.fullscreen) {
         let (title_font, artist_font) = if np.title_lyric_font {
             (theme::lyric_font(&look.lyrics.font, np.title_weight, title_px), theme::lyric_font(&look.lyrics.font, np.artist_weight, artist_px))
         } else {
