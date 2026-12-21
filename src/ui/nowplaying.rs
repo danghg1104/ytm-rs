@@ -185,7 +185,8 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
     } else if themed && b.mode == BgMode::Solid {
         painter.rect_filled(rect, 0.0, crate::preset::hex(&look.app.np_solid).unwrap_or(look.solid()));
     } else if themed {
-        painter.rect_filled(rect, 0.0, theme::lerp_color(theme::bg(), app.accent_color(), 0.25));
+        let dark_base = crate::preset::hex(&look.background.solid).unwrap_or(Color32::from_rgb(17, 16, 19));
+        painter.rect_filled(rect, 0.0, theme::lerp_color(dark_base, app.accent_color(), 0.25));
     }
     let shows = behind.map_or(1.0, |p| p.vis);
     if themed && b.fullbleed(app.fullscreen) {

@@ -675,19 +675,36 @@ fn hero_motion(scroll_p: f32) -> HeroMotion {
     }
 }
 
-fn dansic_hero_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let id = egui::Id::unique("dansic-editorial-hero-tex");
+fn dansic_asset_tex(ctx: &egui::Context, key: &'static str, bytes: &'static [u8]) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique(key);
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(tex);
     }
-    let bytes = crate::preset::cover("dansic")?;
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    let tex = ctx.load_texture("dansic-editorial-hero", color, egui::TextureOptions::LINEAR);
+    let tex = ctx.load_texture(key, color, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     Some(tex)
 }
+
+fn cover_uv(img_aspect: f32, box_aspect: f32, y_bias: f32, zoom: f32) -> Rect {
+    let (mut u_span, mut v_span) = if img_aspect > box_aspect {
+        ((box_aspect / img_aspect).clamp(0.1, 1.0), 1.0)
+    } else {
+        (1.0, (img_aspect / box_aspect).clamp(0.1, 1.0))
+    };
+    let z = zoom.max(1.0);
+    u_span /= z;
+    v_span /= z;
+    let u0 = ((1.0 - u_span) * 0.5).clamp(0.0, 1.0 - u_span);
+    let v0 = ((1.0 - v_span) * y_bias.clamp(0.0, 1.0)).clamp(0.0, 1.0 - v_span);
+    Rect::from_min_max(pos2(u0, v0), pos2(u0 + u_span, v0 + v_span))
+}
+
+const DANSIC_HOME_HERO: &[u8] = include_bytes!("../../assets/themes/dansic/home_hero.jpg");
+const DANSIC_EXPLORE_HERO: &[u8] = include_bytes!("../../assets/themes/dansic/explore_hero.jpg");
+const DANSIC_LIBRARY_PAPER: &[u8] = include_bytes!("../../assets/themes/dansic/library_paper.jpg");
 
 /// Crisp concave 4-point editorial sparkle star.
 pub(super) fn paint_sparkle(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
@@ -776,128 +793,72 @@ pub(super) fn paint_editorial_barcode(p: &egui::Painter, rect: Rect, bg: Color32
     );
 }
 
-fn paper_grain_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::unique("dansic-paper-grain-tex");
-    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
-        return tex;
-    }
-    let n = 128usize;
-    let mut pixels = vec![0u8; n * n * 4];
-    let mut rng = 0x9E37_79B9u32;
-    for px in pixels.as_chunks_mut::<4>().0 {
-        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-        let noise = ((rng >> 24) & 0x1f) as u8;
-        px[0] = 120 + noise;
-        px[1] = 112 + noise;
-        px[2] = 98 + noise;
-        px[3] = if noise > 18 { 22 } else { 10 };
-    }
-    let img = egui::ColorImage::from_rgba_unmultiplied([n, n], &pixels);
-    let tex = ctx.load_texture("dansic-paper-grain", img, egui::TextureOptions::LINEAR_REPEAT);
-    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-    tex
-}
-
 fn dansic_editorial_hero(app: &App, ui: &mut Ui) {
     let power_save = crate::media::is_power_save();
     let scroll_p = if power_save { 0.0 } else { (app.page_scrolled / 300.0).clamp(0.0, 1.0) };
     let m = hero_motion(scroll_p);
     let w = ui.available_width();
     let narrow = w < 520.0;
-    let h = if narrow { 234.0 } else { 268.0 };
+    let h = if narrow { 236.0 } else { 296.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
 
     let light = theme::light();
-    let bg = if light { Color32::from_rgb(239, 232, 219) } else { Color32::from_rgb(17, 16, 19) };
-    let ink = if light { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(245, 240, 230) };
-    let sub_ink = if light { Color32::from_rgb(76, 70, 62) } else { Color32::from_rgb(184, 180, 170) };
-    let cobalt = Color32::from_rgb(29, 78, 216);
-    let orange = Color32::from_rgb(217, 79, 33);
+    let bg = if light { Color32::from_rgb(239, 232, 219) } else { Color32::from_rgb(24, 22, 26) };
+    let ink = if light { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(246, 241, 232) };
+    let sub_ink = if light { Color32::from_rgb(66, 60, 52) } else { Color32::from_rgb(214, 208, 198) };
 
     p.rect_filled(rect, 16.0, bg);
-    let grain = paper_grain_texture(ui.ctx());
-    p.image(
-        grain.id(),
-        rect,
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(rect.width() / 128.0, rect.height() / 128.0)),
-        Color32::WHITE,
-    );
-
-    paint_torn_ribbon(
-        &p,
-        pos2(rect.left() + rect.width() * 0.42 - m.paper_shift * 0.5, rect.bottom() + 8.0 + m.drift_y * 0.4),
-        pos2(rect.right() + 18.0, rect.top() + 16.0 - m.drift_y * 0.3),
-        if narrow { 72.0 } else { 96.0 },
-        theme::with_alpha(cobalt, if light { 0.88 } else { 0.62 }),
-        17,
-    );
-
-    let circle_r = if narrow { 56.0 } else { 70.0 };
-    let circle_c = pos2(rect.left() + rect.width() * 0.52 - m.paper_shift * 0.4, rect.bottom() - 48.0 + m.drift_y * 0.35);
-    p.circle_filled(circle_c, circle_r, theme::with_alpha(orange, 0.92));
-
-    let art_side = (h * if narrow { 0.72 } else { 0.78 }) * m.art_scale.min(1.08);
-    let art_cx = rect.right() - art_side * 0.5 - if narrow { 14.0 } else { 36.0 };
-    let art_cy = rect.bottom() - art_side * 0.5 - 12.0 + m.drift_y * 0.5;
-    let disc_r = art_side * 0.48;
-    let disc_cx = art_cx - disc_r * (0.28 + 0.65 * m.vinyl_reveal);
-    let disc_center = pos2(disc_cx, art_cy);
-    p.circle_filled(disc_center, disc_r, Color32::from_rgb(16, 16, 18));
-    p.circle_stroke(disc_center, disc_r * 0.82, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.16)));
-    p.circle_stroke(disc_center, disc_r * 0.64, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)));
-    p.circle_filled(disc_center, disc_r * 0.25, orange);
-    p.circle_filled(disc_center, disc_r * 0.08, Color32::from_rgb(16, 16, 18));
-
-    let art_rect = Rect::from_center_size(pos2(art_cx, art_cy), Vec2::splat(art_side));
-    p.rect_filled(art_rect.translate(vec2(-4.0, 5.0)).expand(4.0), 4.0, theme::shade(0.28));
-    p.rect_filled(art_rect.expand(4.0), 4.0, Color32::from_rgb(245, 240, 230));
-    if let Some(tex) = dansic_hero_texture(ui.ctx()) {
-        egui::Image::from_texture(&tex).corner_radius(3.0).paint_at(ui, art_rect);
+    if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-home-hero", DANSIC_HOME_HERO) {
+        let zoom = 1.0 + (m.art_scale - 1.0).max(0.0) * 0.45;
+        let uv = cover_uv(860.0 / 645.0, rect.width() / rect.height().max(1.0), 0.35 + scroll_p * 0.16, zoom);
+        egui::Image::from_texture(&tex).uv(uv).corner_radius(16.0).paint_at(ui, rect);
+    }
+    if !light {
+        // Keep the cream collage readable if the user explicitly switches back to Dark mode.
+        let mut scrim = egui::Mesh::default();
+        let l = theme::with_alpha(Color32::from_rgb(17, 16, 19), 0.86);
+        let mid = theme::with_alpha(Color32::from_rgb(17, 16, 19), 0.56);
+        let xm = rect.left() + rect.width() * 0.56;
+        scrim.colored_vertex(rect.left_top(), l);
+        scrim.colored_vertex(rect.left_bottom(), l);
+        scrim.colored_vertex(pos2(xm, rect.top()), mid);
+        scrim.colored_vertex(pos2(xm, rect.bottom()), mid);
+        scrim.colored_vertex(rect.right_top(), Color32::TRANSPARENT);
+        scrim.colored_vertex(rect.right_bottom(), Color32::TRANSPARENT);
+        scrim.add_triangle(0, 1, 2);
+        scrim.add_triangle(1, 3, 2);
+        scrim.add_triangle(2, 3, 4);
+        scrim.add_triangle(3, 5, 4);
+        p.add(egui::Shape::mesh(scrim));
     }
 
-    let tape = Rect::from_min_size(
-        pos2(art_rect.left() - 18.0 - m.paper_shift * 0.5, art_rect.top() + 26.0 - m.drift_y * 0.25),
-        vec2(56.0, 15.0),
-    );
-    p.rect_filled(tape, 1.5, theme::with_alpha(cobalt, 0.96));
-
-    paint_torn_ribbon(
-        &p,
-        pos2(rect.left() - 10.0, rect.bottom() + 2.0),
-        pos2(rect.right() + 10.0, rect.bottom() - 2.0),
-        16.0,
-        if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() },
-        42,
-    );
-
-    paint_sparkle(&p, pos2(rect.right() - 26.0, rect.top() + 26.0), 10.0, cobalt);
-    paint_sparkle(&p, pos2(rect.left() + rect.width() * 0.45, rect.top() + 58.0), 6.0, ink);
-
-    let tx = rect.left() + if narrow { 16.0 } else { 24.0 };
-    let ty = rect.top() + if narrow { 14.0 } else { 18.0 } + m.drift_y * 0.2;
-    let mast_sz = if narrow { 52.0 } else { 62.0 };
-    p.text(pos2(tx, ty), Align2::LEFT_TOP, "DAN", theme::display(mast_sz), ink);
-    p.text(pos2(tx, ty + mast_sz * 0.78), Align2::LEFT_TOP, "SIC", theme::display(mast_sz), ink);
-
+    // Place typography cleanly in the uncluttered left archival cream margin (zero statue overlap).
+    let tx = rect.left() + if narrow { 18.0 } else { 26.0 };
+    let issue_y = rect.top() + if narrow { 14.0 } else { 18.0 };
     p.text(
-        pos2(rect.right() - if narrow { 14.0 } else { 20.0 }, rect.top() + 14.0),
-        Align2::RIGHT_TOP,
-        "ISSUE No. 012\nDEC 2026",
+        pos2(tx, issue_y),
+        Align2::LEFT_TOP,
+        "ISSUE No. 012  ·  DEC 2026",
         theme::semibold(9.5),
         sub_ink,
     );
+
+    let mast_sz = if narrow { 54.0 } else { 68.0 };
+    let ty = issue_y + if narrow { 16.0 } else { 20.0 } + m.drift_y * 0.16;
+    p.text(pos2(tx, ty), Align2::LEFT_TOP, "DAN", theme::display(mast_sz), ink);
+    p.text(pos2(tx, ty + mast_sz * 0.78), Align2::LEFT_TOP, "SIC", theme::display(mast_sz), ink);
 
     let tag_y = ty + mast_sz * 1.72;
     p.text(
         pos2(tx, tag_y),
         Align2::LEFT_TOP,
-        "Music is not just something\nyou hear. It is something you feel.",
-        theme::display_italic(if narrow { 12.0 } else { 13.5 }),
+        "Music is not just\nsomething you hear.\nIt is something you feel.",
+        theme::display_italic(if narrow { 11.5 } else { 13.5 }),
         sub_ink,
     );
 
-    p.rect_stroke(rect, 16.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.14)), egui::StrokeKind::Inside);
+    p.rect_stroke(rect, 16.0, egui::Stroke::new(1.0, theme::with_alpha(ink, 0.12)), egui::StrokeKind::Inside);
     ui.add_space(12.0);
 }
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
@@ -1174,24 +1135,40 @@ fn speed_dial_two_rows(widths: &[f32], full: f32, gap: f32) -> bool {
 // ------------------------------------------------------------------ explore
 
 fn explore(app: &mut App, ui: &mut Ui, now: f64) {
-    let heading_top = ui.cursor().top();
     page_title(ui, &format!("{}.", crate::tr!("nav-explore")));
     ui.label(RichText::new("Discover new sounds, new stories.").font(theme::display_italic(15.0)).color(theme::text_dim()));
+    ui.add_space(10.0);
     let w = ui.available_width();
-    let right_edge = ui.max_rect().right();
-    let left_edge = ui.min_rect().left();
-    paint_sparkle(ui.painter(), pos2(right_edge - 28.0, heading_top + 28.0), 9.0, Color32::from_rgb(29, 78, 216));
-    ui.add_space(6.0);
-    let band_y = ui.cursor().top();
-    paint_torn_ribbon(
-        ui.painter(),
-        pos2(left_edge - 6.0, band_y + 4.0),
-        pos2(left_edge + w + 6.0, band_y),
-        8.0,
-        theme::with_alpha(Color32::from_rgb(29, 78, 216), 0.72),
-        29,
-    );
-    ui.add_space(12.0);
+    let narrow = w < 520.0;
+    let bh = if narrow { 180.0 } else { 216.0 };
+    let (banner, _) = ui.allocate_exact_size(vec2(w, bh), Sense::hover());
+    let bp = ui.painter().with_clip_rect(banner);
+    bp.rect_filled(banner, 16.0, Color32::from_rgb(32, 28, 26));
+    if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-explore-hero", DANSIC_EXPLORE_HERO) {
+        let uv = cover_uv(860.0 / 484.0, banner.width() / banner.height().max(1.0), 0.35, 1.0);
+        egui::Image::from_texture(&tex).uv(uv).corner_radius(16.0).paint_at(ui, banner);
+    }
+    let mut scrim = egui::Mesh::default();
+    let sc_l = theme::with_alpha(Color32::from_rgb(20, 17, 15), 0.72);
+    let sc_m = theme::with_alpha(Color32::from_rgb(20, 17, 15), 0.32);
+    let xm = banner.left() + banner.width() * 0.54;
+    scrim.colored_vertex(banner.left_top(), sc_l);
+    scrim.colored_vertex(banner.left_bottom(), sc_l);
+    scrim.colored_vertex(pos2(xm, banner.top()), sc_m);
+    scrim.colored_vertex(pos2(xm, banner.bottom()), sc_m);
+    scrim.colored_vertex(banner.right_top(), Color32::TRANSPARENT);
+    scrim.colored_vertex(banner.right_bottom(), Color32::TRANSPARENT);
+    scrim.add_triangle(0, 1, 2);
+    scrim.add_triangle(1, 3, 2);
+    scrim.add_triangle(2, 3, 4);
+    scrim.add_triangle(3, 5, 4);
+    bp.add(egui::Shape::mesh(scrim));
+    let bx = banner.left() + if narrow { 16.0 } else { 24.0 };
+    let cream = Color32::from_rgb(248, 243, 234);
+    bp.text(pos2(bx, banner.top() + if narrow { 22.0 } else { 30.0 }), Align2::LEFT_TOP, "Music\nStories", theme::display(if narrow { 30.0 } else { 36.0 }), cream);
+    bp.text(pos2(bx, banner.bottom() - if narrow { 46.0 } else { 54.0 }), Align2::LEFT_TOP, "The stories behind\nthe songs.", theme::display_italic(if narrow { 12.5 } else { 14.0 }), theme::with_alpha(cream, 0.88));
+    bp.rect_stroke(banner, 16.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)), egui::StrokeKind::Inside);
+    ui.add_space(14.0);
     if app.explore.is_none() {
         placeholder(app, ui, now, 2, CARD);
         return;
@@ -2440,18 +2417,53 @@ fn more_link(ui: &mut Ui, label: &str) -> bool {
 // ------------------------------------------------------------------ library
 
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
-    let top_rect = ui.max_rect();
-    page_title(ui, &format!("{}.", tr!("nav-library")));
-    ui.label(RichText::new("A personal archive of sound and memories.").font(theme::display_italic(15.0)).color(theme::text_dim()));
-    // Corner editorial vinyl peek + cobalt sparkle matching the My Collection poster.
-    let p = ui.painter();
-    let vc = pos2(top_rect.right() - 18.0, top_rect.top() + 34.0);
-    p.circle_filled(vc, 38.0, Color32::from_rgb(18, 18, 20));
-    p.circle_stroke(vc, 30.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)));
-    p.circle_stroke(vc, 22.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.12)));
-    p.circle_filled(vc, 10.0, Color32::from_rgb(217, 79, 33));
-    paint_sparkle(p, pos2(vc.x - 54.0, vc.y + 18.0), 8.0, Color32::from_rgb(29, 78, 216));
-    ui.add_space(12.0);
+    let w = ui.available_width();
+    let head_h = 104.0;
+    let (head_rect, _) = ui.allocate_exact_size(vec2(w, head_h), Sense::hover());
+    let light = theme::light();
+    let hp = ui.painter().with_clip_rect(head_rect);
+    let base = if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() };
+    if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-library-paper", DANSIC_LIBRARY_PAPER) {
+        let img_rect = Rect::from_min_max(pos2(head_rect.right() - (head_h * 1.45).min(head_rect.width() * 0.62), head_rect.top()), head_rect.right_bottom());
+        let uv = cover_uv(760.0 / 1013.0, img_rect.width() / img_rect.height().max(1.0), 0.0, 1.15);
+        egui::Image::from_texture(&tex).uv(uv).corner_radius(14.0).tint(if light { Color32::WHITE } else { Color32::from_gray(140) }).paint_at(ui, img_rect);
+        // Smooth horizontal and bottom fade so the glossy vinyl corner blends into the page background.
+        let mut fade = egui::Mesh::default();
+        let opaque = base;
+        let soft = theme::with_alpha(base, 0.0);
+        let x1 = img_rect.left() + img_rect.width() * 0.34;
+        fade.colored_vertex(img_rect.left_top(), opaque);
+        fade.colored_vertex(img_rect.left_bottom(), opaque);
+        fade.colored_vertex(pos2(x1, img_rect.top()), soft);
+        fade.colored_vertex(pos2(x1, img_rect.bottom()), soft);
+        fade.add_triangle(0, 1, 2);
+        fade.add_triangle(1, 3, 2);
+        hp.add(egui::Shape::mesh(fade));
+        let mut bfade = egui::Mesh::default();
+        let y0 = img_rect.bottom() - img_rect.height() * 0.34;
+        bfade.colored_vertex(pos2(img_rect.left(), y0), soft);
+        bfade.colored_vertex(pos2(img_rect.right(), y0), soft);
+        bfade.colored_vertex(img_rect.left_bottom(), opaque);
+        bfade.colored_vertex(img_rect.right_bottom(), opaque);
+        bfade.add_triangle(0, 1, 2);
+        bfade.add_triangle(1, 3, 2);
+        hp.add(egui::Shape::mesh(bfade));
+    }
+    hp.text(
+        pos2(head_rect.left(), head_rect.top() + 18.0),
+        Align2::LEFT_TOP,
+        format!("{}.", tr!("nav-library")),
+        theme::display(38.0),
+        theme::text(),
+    );
+    hp.text(
+        pos2(head_rect.left(), head_rect.top() + 66.0),
+        Align2::LEFT_TOP,
+        "A personal archive of sound and memories.",
+        theme::display_italic(14.5),
+        theme::text_dim(),
+    );
+    ui.add_space(10.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let podcasts = app.show_podcasts;

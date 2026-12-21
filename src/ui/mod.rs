@@ -1720,7 +1720,18 @@ impl App {
                 .unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned()),
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
-            appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
+            appearance: {
+                let raw = dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance"));
+                if dev_var("YTM_APPEARANCE").is_none()
+                    && get("dansic_cream_applied").is_none()
+                    && get("theme").is_none_or(|v| v == crate::preset::DEFAULT_ID || v == "christmas" || v == "dansic")
+                {
+                    // Roll out warm archival cream paper once for DANSIC Editorial; users can switch back to dark/system anytime in Settings.
+                    theme::Appearance::Light
+                } else {
+                    theme::Appearance::from_key(&raw.unwrap_or_default())
+                }
+            },
             accent_source: AccentSource::from_key(&get("custom_accent").unwrap_or_default()),
             accent_controls: get("accent_controls").is_some_and(|v| v == "1"),
             anim_bg: get("anim_bg").is_none_or(|v| v == "1"),
@@ -3506,6 +3517,7 @@ impl App {
         if dev_var("YTM_APPEARANCE").is_none() {
             storage.set_string("appearance", self.appearance.key().to_owned());
             storage.set_string("custom_accent", self.accent_source.key());
+            storage.set_string("dansic_cream_applied", "1".to_owned());
         }
         if std::env::var_os("YTM_THEME").is_none() {
             storage.set_string("theme", self.theme_id.clone());

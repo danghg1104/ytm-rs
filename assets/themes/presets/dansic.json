@@ -10,11 +10,11 @@
     "solid": "#111013",
     "solid_light": "#efe8db",
     "np_dim": 0.68,
-    "page_dim": 0.36,
-    "scrim": 0.38,
+    "page_dim": 0.14,
+    "scrim": 0.22,
     "overlays": [
-      { "color": "#1d4ed8", "alpha": 0.18, "x": 0.78, "y": 0.22, "rx": 0.48, "ry": 0.36 },
-      { "color": "#d94f21", "alpha": 0.11, "x": 0.18, "y": 0.86, "rx": 0.42, "ry": 0.30 }
+      { "color": "#1d4ed8", "alpha": 0.08, "x": 0.82, "y": 0.20, "rx": 0.44, "ry": 0.34 },
+      { "color": "#d94f21", "alpha": 0.05, "x": 0.18, "y": 0.86, "rx": 0.40, "ry": 0.28 }
     ]
   },
   "lyrics": {
@@ -55,7 +55,7 @@
     "panel_radius": 14,
     "search_radius": 20,
     "text_dim": "#b8b4aa",
-    "page_wash": [0.16, 220],
+    "page_wash": [0.06, 200],
     "page_wash_color": "#1d4ed8"
   }
 }
