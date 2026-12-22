@@ -314,6 +314,14 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
                 let v0 = (1.0 - v_span) * 0.5;
                 let uv = Rect::from_min_max(pos2(u0, v0), pos2(u0 + u_span, v0 + v_span));
                 painter.image(tex.id(), screen, uv, Color32::WHITE);
+                if look.id == "dansic" {
+                    // Keep the archival paper warm and a touch darker instead of bright digital ivory.
+                    painter.rect_filled(
+                        screen,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(77, 58, 40, 17),
+                    );
+                }
             }
         }
     } else {

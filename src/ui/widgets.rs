@@ -2537,7 +2537,45 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
     let mut res = (false, false);
     let mut clicked = false;
     let look = &crate::preset::active().app;
-    ui.add_space(26.0);
+    if crate::preset::active().id == "dansic" {
+        ui.add_space(18.0);
+        let (folio, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+        let p = ui.painter();
+        let ink = if theme::light() {
+            Color32::from_rgb(104, 88, 69)
+        } else {
+            theme::text_dim()
+        };
+        let cobalt = Color32::from_rgb(36, 76, 195);
+        let orange = Color32::from_rgb(190, 85, 51);
+        p.text(
+            folio.left_top(),
+            Align2::LEFT_TOP,
+            "DANSIC  /  SOUND ARCHIVE",
+            theme::semibold(8.0),
+            ink,
+        );
+        p.text(
+            folio.right_top(),
+            Align2::RIGHT_TOP,
+            "ISSUE No. 012",
+            theme::semibold(8.0),
+            cobalt,
+        );
+        let y = folio.bottom() - 1.0;
+        p.line_segment(
+            [pos2(folio.left(), y), pos2(folio.right(), y)],
+            egui::Stroke::new(0.7, theme::with_alpha(ink, 0.40)),
+        );
+        p.line_segment(
+            [pos2(folio.left(), y), pos2(folio.left() + 28.0, y)],
+            egui::Stroke::new(1.7, cobalt),
+        );
+        p.circle_filled(pos2(folio.left() + 33.0, y), 1.8, orange);
+        ui.add_space(7.0);
+    } else {
+        ui.add_space(26.0);
+    }
     ui.horizontal(|ui| {
         if let Some(url) = strap_thumb {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());

@@ -779,15 +779,19 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     let p = ui.painter().with_clip_rect(rect.intersect(clip));
 
     let light = theme::light();
-    let bg = if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() };
-    let ink = if light { Color32::from_rgb(16, 15, 18) } else { Color32::from_rgb(246, 241, 232) };
-    let sub_ink = if light { Color32::from_rgb(56, 50, 44) } else { Color32::from_rgb(214, 208, 198) };
+    let bg = if light { Color32::from_rgb(232, 223, 207) } else { theme::bg() };
+    let ink = if light { Color32::from_rgb(27, 23, 19) } else { Color32::from_rgb(242, 235, 222) };
+    let sub_ink = if light { Color32::from_rgb(84, 72, 58) } else { Color32::from_rgb(214, 208, 198) };
 
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-home-hero", DANSIC_HOME_HERO) {
         let zoom = 1.0 + (m.art_scale - 1.0).max(0.0) * 0.30;
         // Bias near top (0.0) so David's curls sit comfortably below ISSUE No. 012, and let the shoulder run straight down behind Editor's Selection.
         let uv = cover_uv(860.0 / 1147.0, rect.width() / rect.height().max(1.0), 0.02 + scroll_p * 0.10, zoom);
         p.image(tex.id(), rect, uv, Color32::WHITE);
+        if light {
+            // A faint umber glaze takes the digital white out of the paper without flattening its grain.
+            p.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(82, 61, 39, 13));
+        }
     }
     if light {
         // Gentle top whisper only — NO horizontal bottom cutoff so the collage flows straight into Editor's Selection.
@@ -935,6 +939,43 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     p.text(pos2(tx, l3_bottom + 4.0), Align2::LEFT_TOP, "— Editorial Feature →", theme::semibold(9.5), sub_ink);
 }
 
+fn dansic_folio_rule(ui: &mut Ui, index: &str, descriptor: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let p = ui.painter();
+    let ink = if theme::light() {
+        Color32::from_rgb(104, 88, 69)
+    } else {
+        theme::text_dim()
+    };
+    let cobalt = Color32::from_rgb(36, 76, 195);
+    let orange = Color32::from_rgb(190, 85, 51);
+    let y = rect.bottom() - 1.0;
+    p.line_segment(
+        [pos2(rect.left(), y), pos2(rect.right(), y)],
+        egui::Stroke::new(0.7, theme::with_alpha(ink, 0.40)),
+    );
+    p.line_segment(
+        [pos2(rect.left(), y), pos2(rect.left() + 28.0, y)],
+        egui::Stroke::new(1.7, cobalt),
+    );
+    p.circle_filled(pos2(rect.left() + 33.0, y), 1.8, orange);
+    p.text(
+        pos2(rect.left(), rect.top()),
+        Align2::LEFT_TOP,
+        index,
+        theme::semibold(8.0),
+        ink,
+    );
+    p.text(
+        pos2(rect.right(), rect.top()),
+        Align2::RIGHT_TOP,
+        descriptor.to_uppercase(),
+        theme::semibold(8.0),
+        cobalt,
+    );
+    ui.add_space(5.0);
+}
+
 fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let pick = if let Some(cur) = app.current() {
         Some((cur.title.clone(), cur.artist_line(), cur.thumbs.last().map(|th| th.url.clone()), Some(cur.clone()), Some(Target::Song(cur.clone()))))
@@ -950,6 +991,7 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let playing = track.as_ref().is_some_and(|t| app.playing_song().is(&t.id) && app.playing());
     let w = ui.available_width();
     let narrow = w < 520.0;
+    dansic_folio_rule(ui, "01 / FEATURED CUT", "EDITOR'S SELECTION");
     ui.horizontal(|ui| {
         ui.label(RichText::new("Editor's Selection").font(theme::display(20.0)).color(theme::text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -978,6 +1020,7 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
 
     // Layer 2: Main real album artwork sleeve slightly overlapping the tilted rear card.
     let art_r = Rect::from_min_size(pos2(full.left() + 16.0, full.top() + 7.0), Vec2::splat(art_s));
+    p.rect_filled(art_r.translate(vec2(1.5, 4.0)), 8.0, Color32::from_black_alpha(62));
     p.rect_filled(art_r, 8.0, Color32::from_rgb(36, 33, 30));
     if let Some(url) = thumb.as_deref() {
         widgets::paint_remote(ui, url, art_r, 8.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -987,6 +1030,7 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let disc_r = art_s * 0.48;
     let disc_c = pos2(art_r.right() + disc_r * 0.08, art_r.center().y + 2.0);
     let disc_box = Rect::from_center_size(disc_c, Vec2::splat(disc_r * 2.0));
+    p.circle_filled(disc_c + vec2(0.0, 3.5), disc_r, Color32::from_black_alpha(86));
     let spin = if playing && !crate::media::is_power_save() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         (now * 1.1) as f32 % std::f32::consts::TAU
@@ -1003,12 +1047,21 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let panel_left = disc_c.x + disc_r * 0.24;
     let panel_right = full.right() - 8.0;
     let panel_r = Rect::from_min_max(pos2(panel_left, full.top() + 2.0), pos2(panel_right, full.bottom() - 2.0));
+    p.rect_filled(panel_r.translate(vec2(1.5, 4.5)), 2.0, Color32::from_black_alpha(72));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
         let uv = cover_uv(646.0 / 560.0, panel_r.width() / panel_r.height().max(1.0), 0.5, 1.04);
         egui::Image::from_texture(&tex).uv(uv).paint_at(ui, panel_r);
     } else {
         p.rect_filled(panel_r, 6.0, Color32::from_rgb(20, 19, 22));
     }
+    paint_torn_ribbon(
+        p,
+        pos2(panel_r.left() + 18.0, panel_r.top() + 8.0),
+        pos2(panel_r.left() + 62.0, panel_r.top() + 7.0),
+        8.0,
+        Color32::from_rgb(36, 76, 195),
+        91,
+    );
 
     // Layer 5: Cream circular Play/Pause disc straddling the ragged right edge of the torn black card.
     let play_d = 42.0;
@@ -1016,16 +1069,16 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let play_r = Rect::from_center_size(play_c, Vec2::splat(play_d));
     let text_left = panel_r.left() + 36.0;
     let text_w = (play_r.left() - text_left - 8.0).max(40.0);
-    let mut tj = egui::text::LayoutJob::simple(title, theme::display(if narrow { 17.0 } else { 20.0 }), Color32::from_rgb(246, 241, 232), text_w);
+    let mut tj = egui::text::LayoutJob::simple(title, theme::display(if narrow { 17.0 } else { 20.0 }), Color32::from_rgb(242, 235, 222), text_w);
     tj.wrap.max_rows = 1;
     let tg = p.layout_job(tj);
-    p.galley(pos2(text_left, panel_r.center().y - 17.0), tg, Color32::from_rgb(246, 241, 232));
-    let mut sj = egui::text::LayoutJob::simple(sub, theme::regular(11.5), Color32::from_rgb(192, 186, 176), text_w);
+    p.galley(pos2(text_left, panel_r.center().y - 17.0), tg, Color32::from_rgb(242, 235, 222));
+    let mut sj = egui::text::LayoutJob::simple(sub, theme::regular(11.5), Color32::from_rgb(197, 187, 171), text_w);
     sj.wrap.max_rows = 1;
     let sg = p.layout_job(sj);
-    p.galley(pos2(text_left, panel_r.center().y + 6.0), sg, Color32::from_rgb(192, 186, 176));
+    p.galley(pos2(text_left, panel_r.center().y + 6.0), sg, Color32::from_rgb(197, 187, 171));
 
-    let cream = Color32::from_rgb(239, 232, 219);
+    let cream = Color32::from_rgb(232, 223, 207);
     p.circle_filled(play_r.center(), play_d * 0.5, cream);
     p.circle_stroke(play_r.center(), play_d * 0.5, egui::Stroke::new(1.0, theme::with_alpha(Color32::BLACK, 0.14)));
     let pc = play_r.center();
@@ -1066,23 +1119,25 @@ fn dansic_editorial_mood_chip(ui: &mut Ui, label: &str, selected: bool) -> egui:
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
     let resp = widgets::named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let light = theme::light();
-    let cobalt = Color32::from_rgb(29, 78, 216);
+    let cobalt = Color32::from_rgb(36, 76, 195);
     let fill = if selected {
         cobalt
     } else if light {
-        Color32::from_rgb(228, 220, 206)
+        Color32::from_rgb(219, 208, 190)
     } else {
         theme::glass(0.10)
     };
     let fg = if selected {
         Color32::WHITE
     } else if light {
-        Color32::from_rgb(32, 29, 26)
+        Color32::from_rgb(39, 32, 24)
     } else {
         theme::text()
     };
-    ui.painter().rect_filled(rect, 15.0, fill);
-    ui.painter().galley(pos2(rect.center().x - text.size().x * 0.5, rect.center().y - text.size().y * 0.5), text, fg);
+    let p = ui.painter();
+    p.rect_filled(rect.translate(vec2(0.0, 2.0)), 15.0, Color32::from_black_alpha(if selected { 42 } else { 22 }));
+    p.rect_filled(rect, 15.0, fill);
+    p.galley(pos2(rect.center().x - text.size().x * 0.5, rect.center().y - text.size().y * 0.5), text, fg);
     resp
 }
 
@@ -1133,7 +1188,8 @@ fn dansic_featured_artists(app: &mut App, ui: &mut Ui) {
     // Natural 4:3 image proportions sized for 3 cards across the viewport without squeezing.
     let cw = if narrow { ((avail - gap * 2.0) / 3.0).clamp(104.0, 128.0) } else { 156.0 };
     let ch = (cw * 0.75).round();
-    ui.add_space(28.0);
+    ui.add_space(24.0);
+    dansic_folio_rule(ui, "03 / THE PEOPLE", "FEATURED ARTISTS");
     ui.horizontal(|ui| {
         ui.label(RichText::new("Featured Artists").font(theme::display(20.0)).color(theme::text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1153,10 +1209,13 @@ fn dansic_featured_artists(app: &mut App, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing.x = gap;
                 for (name, url, target) in &items {
                     let (card_r, resp) = ui.allocate_exact_size(vec2(cw, ch + 22.0), Sense::click());
-                    let img_r = Rect::from_min_size(card_r.min, vec2(cw, ch));
                     let cp = ui.painter();
-                    cp.rect_filled(img_r, 10.0, Color32::from_rgb(28, 26, 28));
-                    widgets::paint_remote(ui, url, img_r, 10.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    let backing = card_r.expand(2.0);
+                    cp.rect_filled(backing.translate(vec2(2.0, 4.0)), 2.0, Color32::from_black_alpha(48));
+                    cp.rect_filled(backing, 2.0, Color32::from_rgb(220, 210, 191));
+                    let img_r = Rect::from_min_size(card_r.min + vec2(2.0, 2.0), vec2(cw - 4.0, ch - 4.0));
+                    cp.rect_filled(img_r, 2.0, Color32::from_rgb(28, 26, 28));
+                    widgets::paint_remote(ui, url, img_r, 2.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     let mut tj = egui::text::LayoutJob::simple(name.clone(), theme::semibold(11.5), theme::text(), cw);
                     tj.wrap.max_rows = 1;
                     cp.galley(pos2(card_r.left(), img_r.bottom() + 5.0), cp.layout_job(tj), theme::text());
@@ -1177,7 +1236,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     if let Some(h) = &app.home
         && !h.chips.is_empty()
     {
-        ui.add_space(2.0);
+        ui.add_space(10.0);
+        dansic_folio_rule(ui, "02 / THE MOOD INDEX", "FEEL THE FREQUENCY");
         ui.label(RichText::new("For Your Mood").font(theme::display(20.0)).color(theme::text()));
         ui.add_space(6.0);
         let any_sel = h.chips.iter().any(|c| c.selected);
@@ -1274,7 +1334,8 @@ fn local_stats_home(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
     let Some(snap) = crate::local_stats::snapshot(12) else { return };
     // Avoid a lone isolated chip under Featured Artists; only show Top artists when there are at least 2 entries.
     if snap.top_artists.len() >= 2 {
-        ui.add_space(28.0);
+        ui.add_space(26.0);
+        dansic_folio_rule(ui, "04 / LISTENING NOTES", "YOUR PERSONAL ARCHIVE");
         ui.label(RichText::new(crate::tr!("nav-top-artists")).font(theme::display(20.0)).color(theme::text()));
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
@@ -1297,6 +1358,7 @@ fn local_stats_home(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
     };
     if !snap.top_tracks.is_empty() {
         ui.add_space(30.0);
+        dansic_folio_rule(ui, "05 / MOST PLAYED", "TRACK INDEX");
         ui.horizontal(|ui| {
             ui.label(RichText::new(crate::tr!("nav-top-tracks")).font(theme::display(20.0)).color(theme::text()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1539,8 +1601,8 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
     }
     // Atmospheric dark-charcoal gradient on left so cream serif typography pops crisply over the headphone collage.
     let mut scrim = egui::Mesh::default();
-    let sc_l = theme::with_alpha(Color32::from_rgb(16, 15, 18), 0.78);
-    let sc_m = theme::with_alpha(Color32::from_rgb(16, 15, 18), 0.30);
+    let sc_l = theme::with_alpha(Color32::from_rgb(27, 23, 19), 0.78);
+    let sc_m = theme::with_alpha(Color32::from_rgb(27, 23, 19), 0.30);
     let xm = banner.left() + banner.width() * 0.56;
     scrim.colored_vertex(banner.left_top(), sc_l);
     scrim.colored_vertex(banner.left_bottom(), sc_l);
@@ -1556,7 +1618,7 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
 
     // Smooth archival cream ragged tear edge dissolving into the lower charts section.
     if theme::light() {
-        let bg = Color32::from_rgb(239, 232, 219);
+        let bg = Color32::from_rgb(232, 223, 207);
         let soft = theme::with_alpha(bg, 0.0);
         let mut bot_fade = egui::Mesh::default();
         let yb = banner.bottom() - banner.height() * 0.14;
@@ -1571,7 +1633,7 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     let bx = banner.left() + if narrow { 18.0 } else { 26.0 };
-    let cream = Color32::from_rgb(248, 243, 234);
+    let cream = Color32::from_rgb(243, 236, 224);
     let top_y = banner.top() + if narrow { 16.0 } else { 22.0 };
     if narrow {
         let sr = Rect::from_min_size(pos2(banner.right() - 48.0, top_y), Vec2::splat(34.0));
@@ -1587,7 +1649,7 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
     bp.text(pos2(bx, banner.top() + if narrow { 138.0 } else { 126.0 }), Align2::LEFT_TOP, "Music\nStories", theme::display(if narrow { 30.0 } else { 34.0 }), cream);
     bp.text(pos2(bx, banner.top() + if narrow { 214.0 } else { 206.0 }), Align2::LEFT_TOP, "The stories behind\nthe songs.", theme::display_italic(if narrow { 12.0 } else { 13.5 }), theme::with_alpha(cream, 0.86));
     let rm_r = Rect::from_min_size(pos2(bx, banner.top() + if narrow { 256.0 } else { 246.0 }), vec2(110.0, 22.0));
-    bp.text(rm_r.left_center(), Align2::LEFT_CENTER, "Read more →", theme::semibold(11.0), Color32::from_rgb(248, 243, 234));
+    bp.text(rm_r.left_center(), Align2::LEFT_CENTER, "Read more →", theme::semibold(11.0), Color32::from_rgb(243, 236, 224));
     let rm_resp = ui.interact(rm_r, ui.scope_id().with("dansic-explore-story"), Sense::click());
     if rm_resp.clicked()
         && let Some(e) = &app.explore
@@ -1606,6 +1668,7 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
 
     // Ranked editorial charts (top 5 tracks from real YouTube Music feed, matching Reference Image 2 Screen 03).
     if !e.top.is_empty() {
+        dansic_folio_rule(ui, "01 / CULTURE WATCH", "THE CHART INDEX");
         let mut play_track: Option<Track> = None;
         let mut open_all = false;
         ui.horizontal(|ui| {
@@ -1640,7 +1703,7 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
             sj.wrap.max_rows = 1;
             rp.galley(pos2(text_x, row_r.center().y + 3.0), rp.layout_job(sj), theme::text_dim());
             let dark_play = theme::light();
-            rp.circle_filled(pr.center(), 15.0, if dark_play { Color32::from_rgb(20, 19, 22) } else { Color32::from_rgb(239, 232, 219) });
+            rp.circle_filled(pr.center(), 15.0, if dark_play { Color32::from_rgb(20, 19, 22) } else { Color32::from_rgb(232, 223, 207) });
             let pc = pr.center();
             let glyph_c = if dark_play { Color32::from_rgb(245, 240, 230) } else { Color32::from_rgb(20, 19, 22) };
             rp.add(egui::Shape::convex_polygon(vec![pc + vec2(-3.5, -5.5), pc + vec2(5.5, 0.0), pc + vec2(-3.5, 5.5)], glyph_c, egui::Stroke::NONE));
@@ -2912,7 +2975,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     } else {
         head_rect
     });
-    let base = if light { Color32::from_rgb(239, 232, 219) } else { theme::bg() };
+    let base = if light { Color32::from_rgb(232, 223, 207) } else { theme::bg() };
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-library-paper", DANSIC_LIBRARY_PAPER) {
         let img_w = (head_h * 1.15).min(head_rect.width() * 0.56);
         let img_rect = Rect::from_min_max(pos2(head_rect.right() - img_w, head_rect.top()), head_rect.right_bottom());
@@ -2956,10 +3019,11 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     );
     // Subtle handwritten-style cobalt signature loop tucked below the vinyl peek.
     let sig_c = pos2(head_rect.right() - if narrow { 62.0 } else { 76.0 }, head_rect.bottom() - 26.0);
-    let cobalt = Color32::from_rgb(29, 78, 216);
+    let cobalt = Color32::from_rgb(36, 76, 195);
     hp.add(egui::Shape::ellipse_stroke(sig_c, vec2(44.0, 18.0), egui::Stroke::new(1.1, theme::with_alpha(cobalt, 0.72))));
     hp.text(sig_c, Align2::CENTER_CENTER, "Dansic ♡", theme::display_italic(13.5), cobalt);
-    ui.add_space(6.0);
+    ui.add_space(12.0);
+    dansic_folio_rule(ui, "INDEX / PERSONAL COLLECTION", "PRIVATE ARCHIVE");
     egui::ScrollArea::horizontal()
         .id_salt("library-tabs-scroll")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -3196,10 +3260,10 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                             sc.add_triangle(0, 1, 2);
                             sc.add_triangle(1, 3, 2);
                             cp.add(egui::Shape::mesh(sc));
-                            let mut tj = egui::text::LayoutJob::simple(c.title.clone(), theme::display(17.5), Color32::from_rgb(248, 243, 234), cell - 24.0);
+                            let mut tj = egui::text::LayoutJob::simple(c.title.clone(), theme::display(17.5), Color32::from_rgb(243, 236, 224), cell - 24.0);
                             tj.wrap.max_rows = 2;
                             let tg = cp.layout_job(tj);
-                            cp.galley(pos2(cr.left() + 12.0, cr.bottom() - 26.0 - tg.size().y), tg, Color32::from_rgb(248, 243, 234));
+                            cp.galley(pos2(cr.left() + 12.0, cr.bottom() - 26.0 - tg.size().y), tg, Color32::from_rgb(243, 236, 224));
                             let mut sj = egui::text::LayoutJob::simple(c.subtitle.clone(), theme::regular(11.0), Color32::from_rgb(212, 206, 196), cell - 24.0);
                             sj.wrap.max_rows = 1;
                             cp.galley(pos2(cr.left() + 12.0, cr.bottom() - 22.0), cp.layout_job(sj), Color32::from_rgb(212, 206, 196));
@@ -3213,9 +3277,9 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 // Liked Songs editorial sand banner card linking to real LibTab::Saved.
                 let (lr, lresp) = ui.allocate_exact_size(vec2(gw, 64.0), Sense::click());
                 let lp = ui.painter();
-                let sand = if theme::light() { Color32::from_rgb(228, 220, 206) } else { theme::glass(0.08) };
+                let sand = if theme::light() { Color32::from_rgb(219, 208, 190) } else { theme::glass(0.08) };
                 lp.rect_filled(lr, 14.0, sand);
-                widgets::icon_at(ui, pos2(lr.left() + 28.0, lr.center().y), icon::HEART, 22.0, Color32::from_rgb(29, 78, 216));
+                widgets::icon_at(ui, pos2(lr.left() + 28.0, lr.center().y), icon::HEART, 22.0, Color32::from_rgb(36, 76, 195));
                 lp.text(pos2(lr.left() + 56.0, lr.center().y - 10.0), Align2::LEFT_CENTER, crate::tr!("nav-liked-songs"), theme::display(18.0), theme::text());
                 lp.text(pos2(lr.left() + 56.0, lr.center().y + 11.0), Align2::LEFT_CENTER, format!("{} songs", app.liked.len()), theme::regular(11.5), theme::text_dim());
                 widgets::icon_at(ui, pos2(lr.right() - 22.0, lr.center().y), icon::CHEVRON_RIGHT, 18.0, theme::text_dim());

@@ -27,6 +27,7 @@ nav-back = Trở lại
 nav-forward = Chuyển tiếp
 nav-refresh = Làm mới
 nav-refresh-shortcut = Làm mới (F5)
+nav-search = Tìm kiếm
 nav-search-music = Tìm bài hát, album hoặc nghệ sĩ
 nav-search-podcasts = Tìm bài hát, album, nghệ sĩ hoặc podcast
 nav-clear-search = Xóa tìm kiếm
