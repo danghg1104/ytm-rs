@@ -762,7 +762,7 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
     let m = hero_motion(scroll_p);
     let w = ui.available_width();
     let narrow = w < 520.0;
-    let h = if narrow { 436.0 } else { 446.0 };
+    let h = if narrow { 398.0 } else { 432.0 };
     let (slot, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     // Bleed edge-to-edge on mobile portrait using the viewport rect so the scroll-bar inset never leaves a right gap.
     let screen = ui.ctx().content_rect();
@@ -802,9 +802,9 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
         top_fade.add_triangle(0, 1, 2);
         top_fade.add_triangle(1, 3, 2);
         p.add(egui::Shape::mesh(top_fade));
-        // Smooth organic bottom fade all the way to opaque cream (alpha 1.0) so no horizontal seam shows above Editor's Selection.
+        // Smooth lower feather to cream so the shoulder and orange circle stay vivid yet blend softly into Editor's Selection.
         let mut bot_fade = egui::Mesh::default();
-        let yb = rect.bottom() - rect.height() * 0.22;
+        let yb = rect.bottom() - rect.height() * 0.16;
         bot_fade.colored_vertex(pos2(rect.left(), yb), soft);
         bot_fade.colored_vertex(pos2(rect.right(), yb), soft);
         bot_fade.colored_vertex(rect.left_bottom(), bg);
@@ -812,13 +812,12 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
         bot_fade.add_triangle(0, 1, 2);
         bot_fade.add_triangle(1, 3, 2);
         p.add(egui::Shape::mesh(bot_fade));
-        // Soft ragged torn-paper feather along the lower transition into Editor's Selection.
         paint_torn_ribbon(
             &p,
-            pos2(rect.left() - 8.0, rect.bottom() + 2.0),
-            pos2(rect.right() + 8.0, rect.bottom() - 2.0),
-            18.0,
-            theme::with_alpha(bg, 0.94),
+            pos2(rect.left() - 8.0, rect.bottom() + 1.0),
+            pos2(rect.right() + 8.0, rect.bottom() - 1.0),
+            14.0,
+            theme::with_alpha(bg, 0.90),
             71,
         );
     } else {
@@ -839,19 +838,39 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
         p.add(egui::Shape::mesh(scrim));
     }
 
-    // Minimal editorial top row inside the cover with 3-line ISSUE stamp cleanly above the curls.
+    // Minimal editorial top row inside the cover with hamburger menu (left) and 3-line ISSUE stamp (right).
     let tx = rect.left() + if narrow { 16.0 } else { 22.0 };
-    let top_y = rect.top() + if narrow { 10.0 } else { 14.0 };
+    let top_y = rect.top() + if narrow { 12.0 } else { 14.0 };
     if narrow {
-        let search_r = Rect::from_min_size(pos2(tx - 4.0, top_y), vec2(32.0, 32.0));
-        let sr = ui.interact(search_r, ui.scope_id().with("dansic-home-search"), Sense::click());
-        if sr.hovered() {
-            p.circle_filled(search_r.center(), 15.0, theme::with_alpha(ink, 0.08));
+        let menu_r = Rect::from_min_size(pos2(tx - 6.0, top_y - 2.0), vec2(34.0, 32.0));
+        let mr = ui.interact(menu_r, ui.scope_id().with("dansic-home-menu"), Sense::click());
+        if mr.hovered() {
+            p.circle_filled(menu_r.center(), 15.0, theme::with_alpha(ink, 0.08));
         }
-        widgets::icon_at(ui, search_r.center(), icon::SEARCH, 18.0, ink);
-        if sr.clicked() {
-            app.actions.push(Action::Go(Page::Search(String::new())));
+        let mc = menu_r.center();
+        let stroke = egui::Stroke::new(1.7, ink);
+        for dy in [-5.0, 0.0, 5.0] {
+            p.line_segment([pos2(mc.x - 9.0, mc.y + dy), pos2(mc.x + 9.0, mc.y + dy)], stroke);
         }
+        widgets::menu_popup(&mr).show(|ui| {
+            widgets::menu_body(ui, 172.0);
+            if widgets::menu_action(ui, Some(icon::SEARCH), crate::tr!("nav-search")) {
+                app.actions.push(Action::Go(Page::Search(String::new())));
+                ui.close();
+            }
+            if widgets::menu_action(ui, Some(icon::COMPASS), crate::tr!("nav-explore")) {
+                app.actions.push(Action::Go(Page::Explore));
+                ui.close();
+            }
+            if widgets::menu_action(ui, Some(icon::LIBRARY), crate::tr!("nav-library")) {
+                app.actions.push(Action::Go(Page::Library(LibTab::Playlists)));
+                ui.close();
+            }
+            if widgets::menu_action(ui, Some(icon::SETTINGS), crate::tr!("settings-title")) {
+                app.actions.push(Action::Go(Page::Settings));
+                ui.close();
+            }
+        });
     }
     p.text(
         pos2(rect.right() - if narrow { 16.0 } else { 22.0 }, top_y),
@@ -861,39 +880,39 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
         sub_ink,
     );
 
-    // Bold high-contrast Didone masthead (Bodoni Moda ExtraBold) with tight negative tracking pushing into the statue's space.
-    let mast_sz = if narrow { 76.0 } else { 88.0 };
-    let ty = top_y + if narrow { 28.0 } else { 18.0 } + m.drift_y * 0.14;
-    let dan = layout_tracked(&p, "DAN", theme::masthead(mast_sz), ink, -4.0);
+    // Bold high-contrast Didone masthead (Bodoni Moda ExtraBold) with tight negative tracking interacting with the curls.
+    let mast_sz = if narrow { 78.0 } else { 90.0 };
+    let ty = top_y + if narrow { 22.0 } else { 18.0 } + m.drift_y * 0.14;
+    let dan = layout_tracked(&p, "DAN", theme::masthead(mast_sz), ink, -4.2);
     let dan_h = dan.size().y;
     p.galley(pos2(tx - 2.0, ty), dan, ink);
-    let sic = layout_tracked(&p, "SIC", theme::masthead(mast_sz), ink, -4.0);
-    let sic_y = ty + dan_h * 0.64;
+    let sic = layout_tracked(&p, "SIC", theme::masthead(mast_sz), ink, -4.2);
+    let sic_y = ty + dan_h * 0.62;
     let sic_bottom = sic_y + sic.size().y;
     p.galley(pos2(tx - 2.0, sic_y), sic, ink);
 
     let tag_g = p.layout_no_wrap(
         "Music is not just\nsomething you hear.\nIt is something you feel.".to_owned(),
-        theme::display_italic(if narrow { 11.5 } else { 13.0 }),
+        theme::display_italic(if narrow { 11.0 } else { 12.5 }),
         sub_ink,
     );
-    let tag_y = sic_bottom + 4.0;
+    let tag_y = sic_bottom + 2.0;
     let tag_bottom = tag_y + tag_g.size().y;
     p.galley(pos2(tx, tag_y), tag_g, sub_ink);
 
-    let feat_y = tag_bottom + if narrow { 14.0 } else { 16.0 };
-    let l1 = layout_tracked(&p, "The", theme::display(if narrow { 30.0 } else { 34.0 }), ink, -0.8);
+    let feat_y = tag_bottom + if narrow { 10.0 } else { 14.0 };
+    let l1 = layout_tracked(&p, "The", theme::display(if narrow { 28.0 } else { 33.0 }), ink, -0.8);
     let l1_h = l1.size().y;
     p.galley(pos2(tx, feat_y), l1, ink);
-    let l2 = layout_tracked(&p, "Sound", theme::display(if narrow { 30.0 } else { 34.0 }), ink, -0.8);
-    let l2_y = feat_y + l1_h * 0.78;
+    let l2 = layout_tracked(&p, "Sound", theme::display(if narrow { 28.0 } else { 33.0 }), ink, -0.8);
+    let l2_y = feat_y + l1_h * 0.76;
     p.galley(pos2(tx, l2_y), l2, ink);
     let mut of_job = egui::text::LayoutJob::default();
     of_job.append(
         "of ",
         0.0,
         egui::TextFormat {
-            font_id: theme::display(if narrow { 29.0 } else { 33.0 }),
+            font_id: theme::display(if narrow { 27.0 } else { 32.0 }),
             color: ink,
             extra_letter_spacing: -0.6,
             ..Default::default()
@@ -903,17 +922,17 @@ fn dansic_editorial_hero(app: &mut App, ui: &mut Ui) {
         "Winter",
         0.0,
         egui::TextFormat {
-            font_id: theme::display_italic(if narrow { 30.0 } else { 34.0 }),
+            font_id: theme::display_italic(if narrow { 28.0 } else { 33.0 }),
             color: ink,
             extra_letter_spacing: -0.6,
             ..Default::default()
         },
     );
     let l3 = p.layout_job(of_job);
-    let l3_y = l2_y + l1_h * 0.78;
+    let l3_y = l2_y + l1_h * 0.76;
     let l3_bottom = l3_y + l3.size().y;
     p.galley(pos2(tx, l3_y), l3, ink);
-    p.text(pos2(tx, l3_bottom + 5.0), Align2::LEFT_TOP, "— Editorial Feature →", theme::semibold(10.0), sub_ink);
+    p.text(pos2(tx, l3_bottom + 4.0), Align2::LEFT_TOP, "— Editorial Feature →", theme::semibold(9.5), sub_ink);
 }
 
 fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
@@ -940,33 +959,33 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
             }
         });
     });
-    ui.add_space(4.0);
-    let card_h = if narrow { 114.0 } else { 124.0 };
+    ui.add_space(2.0);
+    let card_h = if narrow { 104.0 } else { 118.0 };
     let (full, resp) = ui.allocate_exact_size(vec2(w, card_h), Sense::click());
     let p = ui.painter();
 
     // 3-layer overlapping physical collage:
-    // Layer 1: Dark rear album sleeve tilted -9 degrees, clearly peeking behind the main cover.
-    let art_s = card_h - 20.0;
-    let rear_r = Rect::from_min_size(pos2(full.left() - 2.0, full.top() + 10.0), Vec2::splat(art_s * 0.96));
+    // Layer 1: Dark rear album sleeve tilted -10 degrees, clearly peeking past the left edge.
+    let art_s = card_h - 18.0;
+    let rear_r = Rect::from_min_size(pos2(full.left() - 3.0, full.top() + 11.0), Vec2::splat(art_s * 0.94));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
         egui::Image::from_texture(&tex)
-            .rotate(-0.16, Vec2::splat(0.5))
+            .rotate(-0.18, Vec2::splat(0.5))
             .corner_radius(6.0)
-            .tint(Color32::from_gray(96))
+            .tint(Color32::from_gray(88))
             .paint_at(ui, rear_r);
     }
 
     // Layer 2: Main real album artwork sleeve slightly overlapping the tilted rear card.
-    let art_r = Rect::from_min_size(pos2(full.left() + 12.0, full.top() + 8.0), Vec2::splat(art_s));
+    let art_r = Rect::from_min_size(pos2(full.left() + 16.0, full.top() + 7.0), Vec2::splat(art_s));
     p.rect_filled(art_r, 8.0, Color32::from_rgb(36, 33, 30));
     if let Some(url) = thumb.as_deref() {
         widgets::paint_remote(ui, url, art_r, 8.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 
-    // Layer 3: Transparent circular glossy vinyl disc tucked between album cover and torn card, rotating live when playing.
-    let disc_r = art_s * 0.45;
-    let disc_c = pos2(art_r.right() + disc_r * 0.14, art_r.center().y + 3.0);
+    // Layer 3: Larger transparent circular glossy vinyl disc tucked tightly between cover and torn charcoal card.
+    let disc_r = art_s * 0.48;
+    let disc_c = pos2(art_r.right() + disc_r * 0.08, art_r.center().y + 2.0);
     let disc_box = Rect::from_center_size(disc_c, Vec2::splat(disc_r * 2.0));
     let spin = if playing && !crate::media::is_power_save() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
@@ -981,7 +1000,7 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     // Layer 4: Transparent hand-torn charcoal card overlapping right across the edge of the vinyl disc.
-    let panel_left = disc_c.x + disc_r * 0.28;
+    let panel_left = disc_c.x + disc_r * 0.24;
     let panel_right = full.right() - 8.0;
     let panel_r = Rect::from_min_max(pos2(panel_left, full.top() + 2.0), pos2(panel_right, full.bottom() - 2.0));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
@@ -1040,6 +1059,129 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     ui.add_space(10.0);
 }
 
+fn dansic_editorial_mood_chip(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let font = if selected { theme::semibold(12.0) } else { theme::regular(12.0) };
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let w = (text.size().x + 22.0).max(58.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    let resp = widgets::named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let light = theme::light();
+    let cobalt = Color32::from_rgb(29, 78, 216);
+    let fill = if selected {
+        cobalt
+    } else if light {
+        Color32::from_rgb(228, 220, 206)
+    } else {
+        theme::glass(0.10)
+    };
+    let fg = if selected {
+        Color32::WHITE
+    } else if light {
+        Color32::from_rgb(32, 29, 26)
+    } else {
+        theme::text()
+    };
+    ui.painter().rect_filled(rect, 15.0, fill);
+    ui.painter().galley(pos2(rect.center().x - text.size().x * 0.5, rect.center().y - text.size().y * 0.5), text, fg);
+    resp
+}
+
+fn dansic_featured_artists(app: &mut App, ui: &mut Ui) {
+    let mut items: Vec<(String, String, String, Target)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(h) = &app.home {
+        // Prefer real card items (artists/playlists/albums) with distinct thumbnails.
+        for s in &h.shelves {
+            if let ShelfKind::Cards(cards) = &s.kind {
+                for c in cards {
+                    if let Some(th) = c.thumbs.last()
+                        && seen.insert(c.title.clone())
+                    {
+                        items.push((c.title.clone(), c.subtitle.clone(), th.url.clone(), c.target.clone()));
+                        if items.len() >= 8 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if items.len() >= 8 {
+                break;
+            }
+        }
+        // Fallback to real song artists if card shelves are empty.
+        if items.is_empty() {
+            for s in &h.shelves {
+                if let ShelfKind::Songs { tracks, .. } = &s.kind {
+                    for t in tracks {
+                        let name = t.artist_line();
+                        if let Some(th) = t.thumbs.last()
+                            && seen.insert(name.clone())
+                        {
+                            items.push((name, t.title.clone(), th.url.clone(), Target::Song(t.clone())));
+                            if items.len() >= 8 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if items.len() >= 8 {
+                    break;
+                }
+            }
+        }
+    }
+    if items.is_empty() {
+        return;
+    }
+    let narrow = ui.available_width() < 520.0;
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Featured Artists").font(theme::display(20.0)).color(theme::text()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui.add(egui::Label::new(RichText::new("See all →").font(theme::regular(11.5)).color(theme::text_dim())).sense(Sense::click()));
+            if r.clicked() {
+                app.actions.push(Action::Go(Page::Explore));
+            }
+        });
+    });
+    ui.add_space(6.0);
+    let cw = if narrow { 116.0 } else { 148.0 };
+    let ch = if narrow { 78.0 } else { 98.0 };
+    let mut open_target: Option<Target> = None;
+    egui::ScrollArea::horizontal()
+        .id_salt("home-featured-artists")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for (title, _sub, url, target) in &items {
+                    let (cr, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
+                    let cp = ui.painter();
+                    cp.rect_filled(cr, 10.0, Color32::from_rgb(28, 26, 28));
+                    widgets::paint_remote(ui, url, cr, 10.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    let mut sc = egui::Mesh::default();
+                    let ym = cr.top() + cr.height() * 0.45;
+                    sc.colored_vertex(pos2(cr.left(), ym), Color32::TRANSPARENT);
+                    sc.colored_vertex(pos2(cr.right(), ym), Color32::TRANSPARENT);
+                    sc.colored_vertex(cr.left_bottom(), theme::with_alpha(Color32::from_rgb(12, 11, 14), 0.78));
+                    sc.colored_vertex(cr.right_bottom(), theme::with_alpha(Color32::from_rgb(12, 11, 14), 0.78));
+                    sc.add_triangle(0, 1, 2);
+                    sc.add_triangle(1, 3, 2);
+                    cp.add(egui::Shape::mesh(sc));
+                    let mut tj = egui::text::LayoutJob::simple(title.clone(), theme::semibold(11.0), Color32::from_rgb(246, 241, 232), cw - 14.0);
+                    tj.wrap.max_rows = 1;
+                    cp.galley(pos2(cr.left() + 7.0, cr.bottom() - 18.0), cp.layout_job(tj), Color32::from_rgb(246, 241, 232));
+                    if resp.clicked() {
+                        open_target = Some(target.clone());
+                    }
+                }
+            });
+        });
+    if let Some(tgt) = open_target {
+        app.actions.push(Action::Open(tgt));
+    }
+}
+
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
     dansic_editorial_hero(app, ui);
     dansic_editorial_selection(app, ui, now);
@@ -1056,10 +1198,10 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     for (i, c) in h.chips.iter().enumerate() {
                         let highlight = c.selected || (!any_sel && i == 0);
-                        if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), highlight)).clicked() {
+                        if arrive::item(ui, g, i, 6.0, |ui| dansic_editorial_mood_chip(ui, browse_label(&c.title), highlight)).clicked() {
                             let params = if c.selected { None } else { c.params.clone() };
                             app.actions.push(Action::HomeChip(params));
                         }
@@ -1067,6 +1209,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 });
             });
     }
+    dansic_featured_artists(app, ui);
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
     if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
         placeholder(app, ui, now, 3, CARD);
