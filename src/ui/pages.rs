@@ -67,7 +67,7 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
             Page::Transfer => super::transfer::page(app, ui, now),
             Page::Jam => super::jam::page(app, ui),
         }
-        ui.add_space(40.0 + insets[1]);
+        ui.add_space(76.0 + insets[1]);
     });
     app.page_scrolled = out.state.clamped_offset().y;
     selection_bar(app, ui.ctx(), &page, out.inner_rect);
@@ -1004,7 +1004,7 @@ fn dansic_editorial_selection(app: &mut App, ui: &mut Ui, now: f64) {
     let panel_right = full.right() - 8.0;
     let panel_r = Rect::from_min_max(pos2(panel_left, full.top() + 2.0), pos2(panel_right, full.bottom() - 2.0));
     if let Some(tex) = dansic_asset_tex(ui.ctx(), "dansic-selection-card", DANSIC_SELECTION_CARD) {
-        let uv = cover_uv(760.0 / 434.0, panel_r.width() / panel_r.height().max(1.0), 0.5, 1.02);
+        let uv = cover_uv(646.0 / 560.0, panel_r.width() / panel_r.height().max(1.0), 0.5, 1.04);
         egui::Image::from_texture(&tex).uv(uv).paint_at(ui, panel_r);
     } else {
         p.rect_filled(panel_r, 6.0, Color32::from_rgb(20, 19, 22));
@@ -1087,17 +1087,18 @@ fn dansic_editorial_mood_chip(ui: &mut Ui, label: &str, selected: bool) -> egui:
 }
 
 fn dansic_featured_artists(app: &mut App, ui: &mut Ui) {
-    let mut items: Vec<(String, String, String, Target)> = Vec::new();
+    let mut items: Vec<(String, String, Target)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Strict real-artist filtering: only actual artist records (never playlist or song covers).
     if let Some(h) = &app.home {
-        // Prefer real card items (artists/playlists/albums) with distinct thumbnails.
         for s in &h.shelves {
             if let ShelfKind::Cards(cards) = &s.kind {
                 for c in cards {
-                    if let Some(th) = c.thumbs.last()
+                    if (matches!(&c.target, Target::Artist(_)) || c.round)
+                        && let Some(th) = c.thumbs.last()
                         && seen.insert(c.title.clone())
                     {
-                        items.push((c.title.clone(), c.subtitle.clone(), th.url.clone(), c.target.clone()));
+                        items.push((c.title.clone(), th.url.clone(), c.target.clone()));
                         if items.len() >= 8 {
                             break;
                         }
@@ -1108,22 +1109,15 @@ fn dansic_featured_artists(app: &mut App, ui: &mut Ui) {
                 break;
             }
         }
-        // Fallback to real song artists if card shelves are empty.
-        if items.is_empty() {
-            for s in &h.shelves {
-                if let ShelfKind::Songs { tracks, .. } = &s.kind {
-                    for t in tracks {
-                        let name = t.artist_line();
-                        if let Some(th) = t.thumbs.last()
-                            && seen.insert(name.clone())
-                        {
-                            items.push((name, t.title.clone(), th.url.clone(), Target::Song(t.clone())));
-                            if items.len() >= 8 {
-                                break;
-                            }
-                        }
-                    }
-                }
+    }
+    if items.len() < 3
+        && let Some(lib) = &app.library
+    {
+        for c in &lib.artists {
+            if let Some(th) = c.thumbs.last()
+                && seen.insert(c.title.clone())
+            {
+                items.push((c.title.clone(), th.url.clone(), c.target.clone()));
                 if items.len() >= 8 {
                     break;
                 }
@@ -1133,44 +1127,39 @@ fn dansic_featured_artists(app: &mut App, ui: &mut Ui) {
     if items.is_empty() {
         return;
     }
-    let narrow = ui.available_width() < 520.0;
-    ui.add_space(10.0);
+    let avail = ui.available_width();
+    let narrow = avail < 520.0;
+    let gap = if narrow { 12.0 } else { 16.0 };
+    // Natural 4:3 image proportions sized for 3 cards across the viewport without squeezing.
+    let cw = if narrow { ((avail - gap * 2.0) / 3.0).clamp(104.0, 128.0) } else { 156.0 };
+    let ch = (cw * 0.75).round();
+    ui.add_space(28.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Featured Artists").font(theme::display(20.0)).color(theme::text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let r = ui.add(egui::Label::new(RichText::new("See all →").font(theme::regular(11.5)).color(theme::text_dim())).sense(Sense::click()));
             if r.clicked() {
-                app.actions.push(Action::Go(Page::Explore));
+                app.actions.push(Action::Go(Page::Library(LibTab::Artists)));
             }
         });
     });
-    ui.add_space(6.0);
-    let cw = if narrow { 116.0 } else { 148.0 };
-    let ch = if narrow { 78.0 } else { 98.0 };
+    ui.add_space(16.0);
     let mut open_target: Option<Target> = None;
     egui::ScrollArea::horizontal()
         .id_salt("home-featured-artists")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                for (title, _sub, url, target) in &items {
-                    let (cr, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
+                ui.spacing_mut().item_spacing.x = gap;
+                for (name, url, target) in &items {
+                    let (card_r, resp) = ui.allocate_exact_size(vec2(cw, ch + 22.0), Sense::click());
+                    let img_r = Rect::from_min_size(card_r.min, vec2(cw, ch));
                     let cp = ui.painter();
-                    cp.rect_filled(cr, 10.0, Color32::from_rgb(28, 26, 28));
-                    widgets::paint_remote(ui, url, cr, 10.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    let mut sc = egui::Mesh::default();
-                    let ym = cr.top() + cr.height() * 0.45;
-                    sc.colored_vertex(pos2(cr.left(), ym), Color32::TRANSPARENT);
-                    sc.colored_vertex(pos2(cr.right(), ym), Color32::TRANSPARENT);
-                    sc.colored_vertex(cr.left_bottom(), theme::with_alpha(Color32::from_rgb(12, 11, 14), 0.78));
-                    sc.colored_vertex(cr.right_bottom(), theme::with_alpha(Color32::from_rgb(12, 11, 14), 0.78));
-                    sc.add_triangle(0, 1, 2);
-                    sc.add_triangle(1, 3, 2);
-                    cp.add(egui::Shape::mesh(sc));
-                    let mut tj = egui::text::LayoutJob::simple(title.clone(), theme::semibold(11.0), Color32::from_rgb(246, 241, 232), cw - 14.0);
+                    cp.rect_filled(img_r, 10.0, Color32::from_rgb(28, 26, 28));
+                    widgets::paint_remote(ui, url, img_r, 10.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    let mut tj = egui::text::LayoutJob::simple(name.clone(), theme::semibold(11.5), theme::text(), cw);
                     tj.wrap.max_rows = 1;
-                    cp.galley(pos2(cr.left() + 7.0, cr.bottom() - 18.0), cp.layout_job(tj), Color32::from_rgb(246, 241, 232));
+                    cp.galley(pos2(card_r.left(), img_r.bottom() + 5.0), cp.layout_job(tj), theme::text());
                     if resp.clicked() {
                         open_target = Some(target.clone());
                     }
@@ -1210,6 +1199,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
             });
     }
     dansic_featured_artists(app, ui);
+    // Keep generous editorial breathing room before secondary discovery shelves so the initial viewport matches Reference Image 2 cleanly.
+    ui.add_space(40.0);
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
     if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
         placeholder(app, ui, now, 3, CARD);
@@ -1226,9 +1217,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     let picks = crate::model::quick_picks(&h.shelves, app.locale.hl);
     // Each chip's feed scrolls on its own.
     let chip = h.chips.iter().find(|c| c.selected).map(|c| c.title.as_str());
-    if chip.is_none() {
-        local_stats_home(ui, &app.liked, &mut app.actions, widescreen);
-    }
+    let show_local = chip.is_none();
     let mut hide_title = None;
     for (i, s) in h.shelves.iter().enumerate() {
         if app.hidden_home.contains(&s.title) {
@@ -1274,23 +1263,28 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     if loading_more {
         widgets::skeleton(ui, now, 1, CARD);
     }
+    // Render local listening stats (Top tracks & Top artists when meaningful) cleanly below main discovery shelves.
+    if show_local {
+        local_stats_home(ui, &app.liked, &mut app.actions, widescreen);
+    }
 }
 
 /// A Home section's title as Home shows it.
 fn local_stats_home(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, widescreen: bool) {
     let Some(snap) = crate::local_stats::snapshot(12) else { return };
-    if !snap.top_artists.is_empty() {
-        ui.label(RichText::new(crate::tr!("nav-top-artists")).font(theme::semibold(15.0)).color(theme::text()));
-        ui.add_space(6.0);
+    // Avoid a lone isolated chip under Featured Artists; only show Top artists when there are at least 2 entries.
+    if snap.top_artists.len() >= 2 {
+        ui.add_space(28.0);
+        ui.label(RichText::new(crate::tr!("nav-top-artists")).font(theme::display(20.0)).color(theme::text()));
+        ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             for (artist, count) in snap.top_artists.iter().take(6) {
-                if chip(ui, &format!("{artist} · {count}"), false).clicked() {
+                if dansic_editorial_mood_chip(ui, &format!("{artist} · {count}"), false).clicked() {
                     acts.push(Action::Go(Page::Search(artist.clone())));
                 }
             }
         });
-        ui.add_space(12.0);
     }
     let to_card = |t: crate::model::Track, subtitle: String| Card {
         title: t.title.clone(),
@@ -1302,16 +1296,50 @@ fn local_stats_home(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
         album: None,
     };
     if !snap.top_tracks.is_empty() {
-        let cards: Vec<Card> = snap
-            .top_tracks
-            .into_iter()
-            .map(|(t, c)| {
-                let sub = format!("{} · {c}x", t.artist_line());
-                to_card(t, sub)
-            })
-            .collect();
-        let refs: Vec<&Card> = cards.iter().collect();
-        cards_shelf(ui, liked, acts, "home-local-top", crate::tr!("nav-top-tracks"), None, None, &refs, widescreen, None);
+        ui.add_space(30.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(crate::tr!("nav-top-tracks")).font(theme::display(20.0)).color(theme::text()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add(egui::Label::new(RichText::new("See all →").font(theme::regular(11.5)).color(theme::text_dim())).sense(Sense::click()));
+                if r.clicked() {
+                    acts.push(Action::Go(Page::Library(LibTab::History)));
+                }
+            });
+        });
+        ui.add_space(14.0);
+        let mut play_one: Option<Track> = None;
+        for (t, count) in snap.top_tracks.iter().take(8) {
+            let rw = ui.available_width();
+            let (row_r, resp) = ui.allocate_exact_size(vec2(rw, 58.0), Sense::click());
+            let rp = ui.painter();
+            let thumb_r = Rect::from_center_size(pos2(row_r.left() + 22.0, row_r.center().y), Vec2::splat(44.0));
+            rp.rect_filled(thumb_r, 6.0, theme::glass(0.08));
+            if let Some(th) = t.thumbs.last() {
+                widgets::paint_remote(ui, &th.url, thumb_r, 6.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            let meta = match t.duration {
+                Some(sec) => format!("{} · {}x", super::fmt_time(sec), count),
+                None => format!("{count}x"),
+            };
+            let meta_w = rp.layout_no_wrap(meta.clone(), theme::regular(11.5), theme::text_dim()).size().x;
+            let text_x = thumb_r.right() + 12.0;
+            let text_w = (row_r.right() - meta_w - 14.0 - text_x).max(40.0);
+            let mut tj = egui::text::LayoutJob::simple(t.title.clone(), theme::semibold(13.5), theme::text(), text_w);
+            tj.wrap.max_rows = 1;
+            rp.galley(pos2(text_x, row_r.center().y - 16.0), rp.layout_job(tj), theme::text());
+            let mut sj = egui::text::LayoutJob::simple(t.artist_line(), theme::regular(11.5), theme::text_dim(), text_w);
+            sj.wrap.max_rows = 1;
+            rp.galley(pos2(text_x, row_r.center().y + 3.0), rp.layout_job(sj), theme::text_dim());
+            rp.text(pos2(row_r.right() - 4.0, row_r.center().y), Align2::RIGHT_CENTER, meta, theme::regular(11.5), theme::text_dim());
+            rp.hline(text_x..=row_r.right(), row_r.bottom(), egui::Stroke::new(0.6, theme::glass(0.08)));
+            if resp.clicked() {
+                play_one = Some(t.clone());
+            }
+            ui.add_space(6.0);
+        }
+        if let Some(t) = play_one {
+            acts.push(Action::Play(vec![t], 0));
+        }
     }
     if !snap.rediscover.is_empty() {
         let cards: Vec<Card> = snap

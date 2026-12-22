@@ -3010,7 +3010,7 @@ impl eframe::App for App {
         }
         let mobile_portrait = cfg!(target_os = "android") && screen.width() < 600.0;
         let ime_bottom = if cfg!(target_os = "android") { crate::media::ime_bottom_dp(ctx.pixels_per_point()) } else { 0.0 };
-        let bar_shown = !self.fullscreen && (!mobile_portrait || self.current().is_some() || self.np_open);
+        let bar_shown = !self.fullscreen && (!mobile_portrait || ((self.current().is_some() && self.page != Page::Home) || self.np_open));
         let bottom_bars = if bar_shown { self.bar_height() } else { 0.0 } + if mobile_portrait && !self.fullscreen && !covered && !self.np_open { 58.0 } else { 0.0 };
         let mut floating_slot = None;
         if mobile_portrait && !self.fullscreen && !covered && !self.np_open {
